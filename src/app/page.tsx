@@ -2,6 +2,7 @@ import { missingEnv } from "@/lib/env";
 import { buildPlan } from "@/lib/planner";
 import { EmailsConfig } from "./emails-config";
 import { LivesBoard } from "./lives-board";
+import { ThumbAvulsa } from "./thumb-avulsa";
 import { Cinzel, Forum } from "next/font/google";
 
 // Fontes da thumb (as mesmas do gerador de capas).
@@ -19,6 +20,7 @@ export default async function Home() {
         <Notice title="Modo demonstração">Dados de exemplo. Nada é enviado ao YouTube.</Notice>
         <EmailsConfig ativo config={{ listId: "demo", listName: "Teacher Ana (demo)" }} erro={null} fixo orfas={[]} />
         <LivesBoard fontes={fontes} items={demoItems()} ytReady={false} emailsAtivos />
+        <ThumbAvulsa fontes={fontes} ytReady={false} />
       </Shell>
     );
   }
@@ -73,6 +75,7 @@ export default async function Home() {
           emailsAtivos={plan.mailchimp.ativo && !!plan.mailchimp.config}
         />
       )}
+      {plan && <ThumbAvulsa fontes={fontes} ytReady={!plan.ytError} />}
     </Shell>
   );
 }

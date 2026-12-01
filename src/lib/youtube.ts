@@ -59,6 +59,20 @@ export async function myChannel(): Promise<{ id: string; title: string } | null>
   return c ? { id: c.id, title: c.snippet.title } : null;
 }
 
+/** Título e thumb atual de um vídeo, só se ele for do canal confirmado (nunca mexe em vídeo de outro canal). */
+export async function videoDoCanal(id: string): Promise<{ id: string; title: string; thumb: string | null }> {
+  const r = await yt<{ items?: { id: string; snippet: { title: string; channelId: string; thumbnails?: Record<string, { url: string }> } }[] }>(
+    "GET",
+    "/videos",
+    { part: "snippet", id },
+  );
+  const v = r.items?.[0];
+  if (!v) throw new Error("Vídeo não encontrado (confira o link).");
+  if (v.snippet.channelId !== env().YOUTUBE_CHANNEL_ID) throw new Error("Esse vídeo não é do canal da Ana.");
+  const t = v.snippet.thumbnails ?? {};
+  return { id: v.id, title: v.snippet.title, thumb: (t.maxres ?? t.standard ?? t.high ?? t.medium)?.url ?? null };
+}
+
 /** Trava de segurança: só opera no canal confirmado em YOUTUBE_CHANNEL_ID. */
 export async function assertChannel(): Promise<{ id: string; title: string }> {
   const ch = await myChannel();

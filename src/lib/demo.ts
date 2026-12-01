@@ -35,7 +35,7 @@ export function demoItems(now = new Date()): LiveItem[] {
       problems: p.problems,
       thumb: i === 2 ? { name: "0212.png", url: "" } : null,
       status: i === 1 ? "agendada" : passou ? "passou" : p.problems.length ? "revisar" : "pendente",
-      videoId: i === 1 ? "5N90rhSzfvE" : null,
+      videoId: i === 1 ? "5N90rhSzfvE" : i === 0 ? "5N90rhSzfvE" : null,
       // Live agendada: email 07h15 agendado e o das 11h15 faltando (para ver o botão "Agendar emails").
       emails: i === 1 ? { 1: "agendado", 2: "nenhum", falta: true } : null,
     };

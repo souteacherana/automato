@@ -4,8 +4,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import type { LiveItem } from "@/lib/planner";
 import { EditorCapa, type FontesCapa } from "./editor-capa";
+import { fitThumb } from "./thumb-util";
 
-const MAX_THUMB = 2 * 1024 * 1024;
 const WD = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
 const MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 
@@ -14,22 +14,6 @@ function dateParts(dateKey: string | null) {
   const [y, m, d] = dateKey.split("-").map(Number);
   const wd = WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
   return { day: String(d).padStart(2, "0"), sub: `${wd} · ${MONTHS[m - 1]}` };
-}
-
-/** YouTube aceita só PNG/JPG até 2 MB: converte/reduz quando precisa. */
-async function fitThumb(file: File): Promise<Blob> {
-  if (file.size <= MAX_THUMB && /^image\/(png|jpeg)$/.test(file.type)) return file;
-  const bmp = await createImageBitmap(file);
-  const scale = Math.min(1, 1920 / bmp.width);
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bmp.width * scale);
-  canvas.height = Math.round(bmp.height * scale);
-  canvas.getContext("2d")!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  for (const q of [0.92, 0.85, 0.75, 0.65]) {
-    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", q));
-    if (blob && blob.size <= MAX_THUMB) return blob;
-  }
-  throw new Error("Não consegui deixar a imagem abaixo de 2 MB.");
 }
 
 type RowState = { busy?: boolean; error?: string; note?: string; videoId?: string; thumb?: File | null; thumbUrl?: string };
@@ -47,7 +31,8 @@ export function LivesBoard({
 }) {
   const router = useRouter();
   const [rows, setRows] = useState<Record<string, RowState>>({});
-  const [editando, setEditando] = useState<LiveItem | null>(null);
+  // titulo: o que vai na thumb. Live que já passou usa o título REAL do vídeo (o card pode ter sido reaproveitado com outro tema).
+  const [editando, setEditando] = useState<{ it: LiveItem; titulo: string } | null>(null);
   // Sempre o estado atual (o "Criar as prontas" roda em sequência e precisa ver o que mudou no meio).
   const rowsRef = useRef(rows);
   useEffect(() => {
@@ -76,12 +61,13 @@ export function LivesBoard({
     }
   }
 
-  async function replaceThumb(it: LiveItem, videoId: string, file: File) {
+  /** Troca a thumb no YouTube. `comEmails`: live futura, atualiza também a imagem dos emails agendados. */
+  async function replaceThumb(it: LiveItem, videoId: string, file: File, comEmails: boolean) {
     patch(it.cardId, { busy: true, error: undefined, note: undefined, thumb: file, thumbUrl: URL.createObjectURL(file) });
     try {
       const fd = new FormData();
       fd.set("videoId", videoId);
-      fd.set("cardId", it.cardId);
+      if (comEmails) fd.set("cardId", it.cardId);
       fd.set("thumb", await fitThumb(file), file.name);
       const r = await fetch("/api/thumb", { method: "POST", body: fd });
       const j = await r.json();
@@ -94,12 +80,28 @@ export function LivesBoard({
     }
   }
 
-  /** Live já agendada: troca a thumb no YouTube na hora. Pendente: guarda para enviar ao criar. */
+  /** Live agendada ou que já passou: troca a thumb no YouTube na hora. Pendente: guarda para enviar ao criar. */
   function aplicarThumb(it: LiveItem, videoId: string | null | undefined, file: File) {
-    if (videoId) return replaceThumb(it, videoId, file);
+    if (videoId) return replaceThumb(it, videoId, file, effective(it) === "agendada");
     const antiga = rows[it.cardId]?.thumbUrl;
     if (antiga) URL.revokeObjectURL(antiga);
     patch(it.cardId, { thumb: file, thumbUrl: URL.createObjectURL(file), note: "Thumb pronta: vai junto ao criar a live." });
+  }
+
+  /** Abre o editor de thumb. Para o vídeo de uma live que já passou, busca o título dele no YouTube. */
+  async function abrirEditor(it: LiveItem, videoDaLivePassada: string | null | undefined) {
+    if (!videoDaLivePassada) return setEditando({ it, titulo: it.title });
+    patch(it.cardId, { busy: true, error: undefined, note: undefined });
+    try {
+      const r = await fetch(`/api/video?link=${encodeURIComponent(videoDaLivePassada)}`);
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? "Não consegui ler o vídeo no YouTube.");
+      setEditando({ it, titulo: j.title });
+    } catch (e) {
+      patch(it.cardId, { error: (e as Error).message });
+    } finally {
+      patch(it.cardId, { busy: false });
+    }
   }
 
   /** Agenda (ou corrige) só os emails de uma live já criada. */
@@ -198,19 +200,20 @@ export function LivesBoard({
                 {st.note && <p className="mt-2 text-[13px] text-emerald-800">{st.note}</p>}
               </div>
 
-              {muted ? (
+              {muted && !videoId ? (
                 <div className="hidden md:block" />
               ) : (
-                <div className="col-start-2 flex flex-col items-start gap-1.5 md:col-start-auto">
+                // Live que já passou (e tem vídeo): dá para pôr/trocar a thumb do vídeo que ficou no canal.
+                <div className={`col-start-2 flex flex-col items-start gap-1.5 md:col-start-auto`}>
                   <Thumb
-                    videoId={status === "agendada" ? videoId : null}
+                    videoId={status === "agendada" || muted ? videoId : null}
                     localUrl={st.thumbUrl}
                     fromCard={!!it.thumb}
-                    disabled={muted || st.busy || bulk || !ytReady}
-                    onPick={(file) => aplicarThumb(it, status === "agendada" ? videoId : null, file)}
+                    disabled={st.busy || bulk || !ytReady}
+                    onPick={(file) => aplicarThumb(it, status === "agendada" || muted ? videoId : null, file)}
                   />
                   <button
-                    onClick={() => setEditando(it)}
+                    onClick={() => abrirEditor(it, muted ? videoId : null)}
                     disabled={st.busy || bulk}
                     className="text-[12px] font-medium text-navy underline-offset-4 hover:underline disabled:text-muted disabled:no-underline"
                   >
@@ -229,6 +232,10 @@ export function LivesBoard({
                       Studio
                     </a>
                   </div>
+                ) : muted && videoId ? (
+                  <a href={`https://youtube.com/watch?v=${videoId}`} target="_blank" rel="noopener" className="text-sm text-muted underline-offset-4 hover:text-navy hover:underline">
+                    Ver vídeo ↗
+                  </a>
                 ) : status === "pendente" ? (
                   <button
                     disabled={!ytReady || st.busy || bulk}
@@ -246,14 +253,15 @@ export function LivesBoard({
 
       {editando && (
         <EditorCapa
-          titulo={editando.title}
+          titulo={editando.titulo}
           fontes={fontes}
           onFechar={() => setEditando(null)}
           onUsar={(file) => {
-            const it = editando;
+            const { it } = editando;
             setEditando(null);
             const videoId = rows[it.cardId]?.videoId ?? it.videoId;
-            aplicarThumb(it, effective(it) === "agendada" ? videoId : null, file);
+            const st = effective(it);
+            aplicarThumb(it, st === "agendada" || st === "passou" ? videoId : null, file);
           }}
         />
       )}
