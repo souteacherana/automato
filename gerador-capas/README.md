@@ -9,6 +9,10 @@ Dê dois cliques em `Abrir AUTOMATO.bat` (na primeira vez ele instala as depend�
 Para fechar, feche a janela preta.
 
 ## Fotos da Ana
+O jeito principal de gerar thumbs agora é o **painel** (botão "Gerar thumb com foto da Ana" em cada live), que lê as
+fotos do Vercel Blob privado. Para enviar as fotos ao Blob, veja "Fotos da Ana" no `LEIA-ME.md` da raiz
+(`npm run enviar-fotos`). Este app local continua funcionando com as fotos na pasta `fotos/`.
+
 As fotos **não ficam no git** (só as tags, em `fotos/fotos.json`): num clone novo a biblioteca começa vazia.
 Copie para `fotos/` os arquivos listados em `fotos/fotos.json` (os mesmos nomes, ex.: `DSC00005.jpg`),
 a partir da pasta de fotos da Ana no Drive. Fotos fora da lista aparecem na galeria, mas sem tags.

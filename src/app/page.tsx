@@ -1,6 +1,12 @@
 import { missingEnv } from "@/lib/env";
 import { buildPlan } from "@/lib/planner";
 import { LivesBoard } from "./lives-board";
+import { Cinzel, Forum } from "next/font/google";
+
+// Fontes da thumb (as mesmas do gerador de capas).
+const cinzel = Cinzel({ subsets: ["latin", "latin-ext"], weight: ["700", "900"] });
+const forum = Forum({ subsets: ["latin", "latin-ext"], weight: "400" });
+const fontes = { titulo: cinzel.style.fontFamily, arroba: forum.style.fontFamily };
 
 export const dynamic = "force-dynamic";
 
@@ -10,7 +16,7 @@ export default async function Home() {
     return (
       <Shell channel="Ana Paula de Araújo">
         <Notice title="Modo demonstração">Dados de exemplo. Nada é enviado ao YouTube.</Notice>
-        <LivesBoard items={demoItems()} ytReady={false} />
+        <LivesBoard fontes={fontes} items={demoItems()} ytReady={false} />
       </Shell>
     );
   }
@@ -46,11 +52,13 @@ export default async function Home() {
         </Notice>
       )}
       {plan && (
-        // key: ao atualizar do Trello, o painel recomeça com os dados novos dos cards
+        // key: se um card mudar no Trello (data/título), o painel recomeça com os dados novos.
+        // O status fica fora: criar uma live não pode apagar as thumbs prontas das outras.
         <LivesBoard
-          key={plan.items.map((i) => `${i.cardId}|${i.dateKey}|${i.title}|${i.status}`).join(";")}
+          key={plan.items.map((i) => `${i.cardId}|${i.dateKey}|${i.title}`).join(";")}
           items={plan.items}
           ytReady={!plan.ytError}
+          fontes={fontes}
         />
       )}
     </Shell>
