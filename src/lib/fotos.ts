@@ -1,21 +1,35 @@
 import "server-only";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import { get, list } from "@vercel/blob";
+import { list } from "@vercel/blob";
 import type { Foto } from "@capa/tipos.ts";
 
 /**
- * Fotos da Ana para as thumbs. Ficam no Vercel Blob PRIVADO (enviadas pelo script
- * gerador-capas/scripts/enviar-fotos.ts) e só saem daqui pelas rotas /api/fotos, que exigem login.
+ * Fotos da Ana para as thumbs, enviadas ao Vercel Blob pelo script gerador-capas/scripts/enviar-fotos.ts.
  *
- *   fotos/fotos.json        tags (tom, gesto, foco do rosto…)
- *   fotos/grande/<nome>     até 2400 px, para desenhar a capa
- *   fotos/mini/<nome>       miniatura da galeria
+ * O Blob é público, mas nenhum endereço é adivinhável: cada arquivo tem um sufixo aleatório, e os
+ * endereços ficam no índice fotos/indice-<aleatório>.json, que só se acha listando o Blob com o token
+ * (o que só o servidor faz). As fotos saem daqui apenas pelas rotas /api/fotos, que exigem login,
+ * então os endereços reais nunca chegam ao navegador.
+ *
+ *   índice = { tags: { nome: {tom, gesto, foco…} }, fotos: { nome: { grande: url, mini: url } } }
  */
 export class FotosIndisponiveis extends Error {}
 
+type Indice = { tags: Record<string, Partial<Foto>>; fotos: Record<string, { grande: string; mini: string }> };
+
 const NOME = /^[\p{L}\p{N}._ -]+\.(jpe?g|png|webp)$/iu;
 export const nomeValido = (nome: string) => NOME.test(nome) && !nome.startsWith(".");
+
+/** Só busca endereços do próprio Vercel Blob (o índice não pode mandar o servidor buscar outra coisa). */
+const urlDoBlob = (u: string) => {
+  try {
+    const url = new URL(u);
+    return url.protocol === "https:" && url.hostname.endsWith(".blob.vercel-storage.com");
+  } catch {
+    return false;
+  }
+};
 
 /** Só para testar sem o Blob, na máquina de desenvolvimento: pastas com os originais, separadas por ";". */
 const pastasLocais = () =>
@@ -27,34 +41,41 @@ const comPadroes = (tags: Record<string, Partial<Foto>>, nomes: string[]): Foto[
     .sort()
     .map((arquivo) => ({ focoX: 0.5, focoY: 0.28, tons: [], ...tags[arquivo], arquivo }));
 
-let cache: { quando: number; fotos: Foto[] } | null = null;
+const TEMPO = 15_000;
+let cache: { quando: number; indice: Indice } | null = null;
+let lendo: Promise<Indice> | null = null;
 
-/** Fotos com tag e com arquivo no Blob (as duas coisas). Guarda por 1 minuto. */
-export async function listarFotos(): Promise<Foto[]> {
-  if (cache && Date.now() - cache.quando < 60_000) return cache.fotos;
+/** Lê o índice mais recente. Guarda por 1 minuto; vários pedidos ao mesmo tempo dividem a mesma leitura. */
+function lerIndice(): Promise<Indice> {
+  if (cache && Date.now() - cache.quando < 60_000) return Promise.resolve(cache.indice);
+  lendo ??= buscarIndice().finally(() => {
+    lendo = null;
+  });
+  return lendo;
+}
 
-  const locais = pastasLocais();
-  if (locais) {
-    const tags = JSON.parse(await readFile(path.join(process.cwd(), "gerador-capas", "fotos", "fotos.json"), "utf8"));
-    const nomes = (await Promise.all(locais.map((p) => readdir(p)))).flat();
-    return comPadroes(tags, nomes);
-  }
-
+async function buscarIndice(): Promise<Indice> {
   try {
-    const json = await get("fotos/fotos.json", { access: "private", useCache: false });
-    if (!json || json.statusCode !== 200) throw new FotosIndisponiveis("As fotos ainda não foram enviadas ao Blob.");
-    const tags = JSON.parse(await new Response(json.stream).text());
-
-    const nomes: string[] = [];
+    const blobs: { url: string; uploadedAt: Date }[] = [];
     let cursor: string | undefined;
     do {
-      const pagina = await list({ prefix: "fotos/grande/", cursor });
-      nomes.push(...pagina.blobs.map((b) => b.pathname.slice("fotos/grande/".length)));
+      const pagina = await list({ prefix: "fotos/indice", cursor });
+      blobs.push(...pagina.blobs);
       cursor = pagina.hasMore ? pagina.cursor : undefined;
     } while (cursor);
+    const atual = blobs.sort((a, b) => +new Date(b.uploadedAt) - +new Date(a.uploadedAt))[0];
+    if (!atual) throw new FotosIndisponiveis("As fotos ainda não foram enviadas ao Blob.");
+    if (!urlDoBlob(atual.url)) throw new Error(`endereço inesperado do índice: ${atual.url}`);
 
-    cache = { quando: Date.now(), fotos: comPadroes(tags, nomes) };
-    return cache.fotos;
+    const r = await fetch(atual.url, { cache: "no-store", signal: AbortSignal.timeout(TEMPO) });
+    if (!r.ok) {
+      await r.body?.cancel();
+      throw new Error(`índice HTTP ${r.status}`);
+    }
+    const indice = (await r.json()) as Indice;
+    if (!indice?.tags || !indice?.fotos) throw new Error("índice em formato inesperado");
+    cache = { quando: Date.now(), indice };
+    return indice;
   } catch (e) {
     if (e instanceof FotosIndisponiveis) throw e;
     console.error("Blob das fotos:", e);
@@ -62,8 +83,20 @@ export async function listarFotos(): Promise<Foto[]> {
   }
 }
 
+/** Fotos que têm tag e arquivo no Blob. */
+export async function listarFotos(): Promise<Foto[]> {
+  const locais = pastasLocais();
+  if (locais) {
+    const tags = JSON.parse(await readFile(path.join(process.cwd(), "gerador-capas", "fotos", "fotos.json"), "utf8"));
+    const nomes = (await Promise.all(locais.map((p) => readdir(p)))).flat();
+    return comPadroes(tags, nomes);
+  }
+  const indice = await lerIndice();
+  return comPadroes(indice.tags, Object.keys(indice.fotos));
+}
+
 type FotoAberta =
-  | { naoMudou: true; etag: string }
+  | { naoMudou: true; etag?: string }
   | { naoMudou?: false; corpo: ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>; tipo: string; etag?: string };
 
 /** Abre uma foto (grande ou miniatura). Devolve null se não existir; "naoMudou" se o navegador já tem a versão atual. */
@@ -80,8 +113,31 @@ export async function abrirFoto(nome: string, mini: boolean, etagDoNavegador?: s
     return null;
   }
 
-  const r = await get(`fotos/${mini ? "mini" : "grande"}/${nome}`, { access: "private", ifNoneMatch: etagDoNavegador });
-  if (!r) return null;
-  if (r.statusCode === 304) return { naoMudou: true, etag: r.blob.etag };
-  return { corpo: r.stream, tipo: r.blob.contentType || "image/jpeg", etag: r.blob.etag };
+  // Se o arquivo sumiu (o script acabou de trocar a foto e o índice guardado está velho), relê o índice e tenta de novo.
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    const url = (await lerIndice()).fotos[nome]?.[mini ? "mini" : "grande"];
+    if (!url || !urlDoBlob(url)) return null;
+
+    const r = await fetch(url, {
+      cache: "no-store",
+      headers: etagDoNavegador ? { "If-None-Match": etagDoNavegador } : {},
+      signal: AbortSignal.timeout(TEMPO),
+    });
+    const etag = r.headers.get("etag") ?? undefined;
+    if (r.status === 304) {
+      await r.body?.cancel();
+      return { naoMudou: true, etag };
+    }
+    if (r.status === 404) {
+      await r.body?.cancel();
+      cache = null;
+      continue;
+    }
+    if (!r.ok || !r.body) {
+      await r.body?.cancel();
+      throw new Error(`foto HTTP ${r.status}`);
+    }
+    return { corpo: r.body, tipo: r.headers.get("content-type") ?? "image/jpeg", etag };
+  }
+  return null;
 }

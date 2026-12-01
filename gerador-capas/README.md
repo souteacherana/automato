@@ -10,7 +10,7 @@ Para fechar, feche a janela preta.
 
 ## Fotos da Ana
 O jeito principal de gerar thumbs agora é o **painel** (botão "Gerar thumb com foto da Ana" em cada live), que lê as
-fotos do Vercel Blob privado. Para enviar as fotos ao Blob, veja "Fotos da Ana" no `LEIA-ME.md` da raiz
+fotos do Vercel Blob (por trás do login do painel). Para enviar as fotos ao Blob, veja "Fotos da Ana" no `LEIA-ME.md` da raiz
 (`npm run enviar-fotos`). Este app local continua funcionando com as fotos na pasta `fotos/`.
 
 As fotos **não ficam no git** (só as tags, em `fotos/fotos.json`): num clone novo a biblioteca começa vazia.

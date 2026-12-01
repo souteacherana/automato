@@ -71,20 +71,23 @@ arrume no Trello e clique **Atualizar do Trello**.
 Opcionais: `YOUTUBE_PLAYLIST_ID`, `YOUTUBE_PRIVACY` (`public`/`unlisted`/`private`, padrão `public`),
 `TRELLO_MARK_COMPLETE` (`false` para não marcar o card como concluído), `TRELLO_LISTS` (nomes das listas).
 
-### 4. Fotos da Ana (Vercel Blob privado, para as thumbs)
-As fotos ficam num Blob **privado**: só o painel, com login, consegue mostrá-las.
-1. Na Vercel, abra o projeto ➜ **Storage ➜ Create ➜ Blob** ➜ escolha **Private** ➜ crie e conecte ao projeto
-   (marque Production, Preview e Development). Marque também **"Add a read-write token"**.
-   A Vercel cadastra sozinha as variáveis do Blob no projeto; faça **Redeploy**.
-2. No computador onde estão as fotos, copie o `BLOB_READ_WRITE_TOKEN` (Storage ➜ o Blob ➜ aba **.env.local**)
-   para `gerador-capas/.env.local` e rode, uma vez (e de novo quando entrarem fotos novas no `fotos.json`):
+### 4. Fotos da Ana (Vercel Blob, para as thumbs)
+1. Na Vercel, abra o projeto ➜ **Storage ➜ Create ➜ Blob** ➜ crie e conecte ao projeto (Production, Preview e
+   Development), com **"Add a read-write token"** marcado. Faça **Redeploy**.
+2. No computador onde estão as fotos, grave o `BLOB_READ_WRITE_TOKEN` em `gerador-capas/.env.local` e rode
+   (uma vez, e de novo quando entrarem fotos novas no `fotos.json`):
    ```powershell
    cd gerador-capas
    npm install
    npm run enviar-fotos -- "C:\caminho\Dia 1 - Fotos Editadas" "C:\caminho\DIa 2 - Fotos Editadas"
    ```
-   O script reduz cada foto (até 2400 px), envia a foto e uma miniatura, e por último as tags do `fotos/fotos.json`.
-   Fotos que já estão lá são puladas (`--forcar` reenvia todas). O token é uma senha: não compartilhe nem suba no git.
+   O script reduz cada foto (até 2400 px), envia a foto e uma miniatura e grava um índice. Fotos que já estão lá
+   são puladas (`--forcar` reenvia todas e apaga as versões antigas). O token é uma senha: não compartilhe nem suba no git.
+
+O Blob é **público**, mas nenhum endereço é adivinhável: cada arquivo ganha um sufixo aleatório, e os endereços
+ficam num índice que só se acha com o token. O painel busca as fotos no servidor e só as entrega com login;
+os endereços reais nunca aparecem no navegador. (Para um Blob privado de verdade, é preciso criar outro Blob
+escolhendo **Private**: o tipo não muda depois de criado, e o código teria de voltar a usar `access: "private"`.)
 
 ### Modo automático (opcional)
 Com `AUTO_SCHEDULE=true` e `CRON_SECRET` definidos, a Vercel roda todo dia às 09h (Brasília) e agenda sozinha
