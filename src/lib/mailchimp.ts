@@ -103,7 +103,7 @@ export async function campanhasDoPainel(now = new Date(), prazo?: number): Promi
 
 /** "Live 2026-12-02 · E1 · <vídeo>" -> partes. */
 export function lerTitulo(titulo: string): { dateKey: string; n: NumeroEmail; videoId: string } | null {
-  const m = titulo.match(/^Live (\d{4}-\d{2}-\d{2}) · E([12]) · (.+)$/);
+  const m = titulo.match(/^Live (\d{4}-\d{2}-\d{2}) · E([12]) · ([\w-]+)(?: · v\d+)?$/);
   return m ? { dateKey: m[1], n: Number(m[2]) as NumeroEmail, videoId: m[3] } : null;
 }
 
@@ -195,14 +195,18 @@ export async function agendarEmails(
         if (doDia.some((c) => c.status === "sent" || c.status === "sending")) continue;
         const certa = doDia.find((c) => c.status === "schedule" && c.settings.title === tituloCampanha(dados, n) && vaiPara(c, cfg));
         const sobras = doDia.filter((c) => c !== certa);
+        /** Agendada com o link e a lista certos (talvez com o texto de um modelo antigo): sairia certa. */
+        const vale = (c: Campanha) => c.status === "schedule" && lerTitulo(c.settings.title)?.videoId === live.videoId && vaiPara(c, cfg);
 
         if (Date.parse(quando) - now.getTime() < MARGEM_MS) {
-          // Sem tempo para reagendar, mas dá para impedir que saia um email com link ou lista errada.
-          for (const c of sobras.filter((x) => x.status === "schedule")) {
+          // Sem tempo para reagendar: mantém UMA que sai certa (mesmo com texto antigo) e cancela as demais,
+          // para nunca sair email em dobro nem com link ou lista errada.
+          const manter = certa ?? sobras.find(vale);
+          for (const c of sobras.filter((x) => x.status === "schedule" && x !== manter)) {
             await cancelar(c, prazo);
-            avisos.push(`${rotulo} cancelado: estava agendado com link ou lista antiga e não dá mais tempo de corrigir.`);
+            if (!vale(c)) avisos.push(`${rotulo} cancelado: estava agendado com link ou lista antiga e não dá mais tempo de corrigir.`);
           }
-          if (!certa) avisos.push(`${rotulo} não agendado: o horário já passou.`);
+          if (!manter) avisos.push(`${rotulo} não agendado: o horário já passou.`);
           continue;
         }
 
@@ -215,7 +219,8 @@ export async function agendarEmails(
         }
 
         // Reaproveita uma campanha do dia (a certa, um rascunho ou uma com link/lista antiga); as outras são canceladas.
-        const usar = certa ?? doDia[0];
+        const usar = certa ?? doDia.find(vale) ?? doDia[0];
+        const estavaValendo = !!usar && vale(usar);
         for (const c of doDia) if (c !== usar) await cancelar(c, prazo);
         let id = usar?.id;
         try {
@@ -228,10 +233,10 @@ export async function agendarEmails(
           await mc(`/campaigns/${id}/content`, "PUT", { html: htmlDoEmail(dados, n) }, prazo);
           await mc(`/campaigns/${id}/actions/schedule`, "POST", { schedule_time: quando }, prazo);
         } catch (e) {
-          // Estava certo e só ia trocar a thumb: volta a agendar como estava, em vez de deixar sem email.
-          if (certa && usar === certa) {
-            const voltou = await mc(`/campaigns/${certa.id}/actions/schedule`, "POST", { schedule_time: quando }).then(() => true, () => false);
-            throw new Error(`${(e as Error).message}${voltou ? " (continua agendado com a thumb anterior)" : " — ficou DESAGENDADO, clique em Agendar emails"}`);
+          // Já saía com o link e a lista certos (só ia trocar thumb ou texto): volta a agendar, em vez de deixar sem email.
+          if (usar && estavaValendo) {
+            const voltou = await mc(`/campaigns/${usar.id}/actions/schedule`, "POST", { schedule_time: quando }).then(() => true, () => false);
+            throw new Error(`${(e as Error).message}${voltou ? " (continua agendado como estava)" : " — ficou DESAGENDADO, clique em Agendar emails"}`);
           }
           throw e;
         }

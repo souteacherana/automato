@@ -176,7 +176,7 @@ export function EmailsConfig(props: {
             </span>{" "}
             {props.orfas.map((o) => (
               <span key={o.id} className="mr-2 inline-block text-muted">
-                {o.titulo.replace(/ · [\w-]+$/, "")} (
+                {o.titulo.match(/^Live \S+ · E\d/)?.[0] ?? o.titulo} (
                 {o.motivo === "apagada" ? "live apagada: sairia com link morto" : "a live existe, mas o card mudou de data ou saiu das listas"})
               </span>
             ))}

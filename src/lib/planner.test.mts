@@ -332,13 +332,15 @@ test("criar a live agenda os 2 emails: horário, assunto, link, thumb e destinat
   assert.equal(e1.quando, "2026-12-01T11:15:00.000Z", "07h15 em Campo Grande");
   assert.equal(e2.quando, "2026-12-01T15:15:00.000Z", "11h15 em Campo Grande");
   assert.equal(e1.status, "schedule");
-  assert.equal(e1.settings.title, `Live 2026-12-01 · E1 · ${r.videoId}`);
+  assert.equal(e1.settings.title, `Live 2026-12-01 · E1 · ${r.videoId} · v2`);
   assert.equal(e1.settings.subject_line, "🔴 LIVE HOJE 🔴 - Dezembro é realmente um mês ruim para captar alunos? - 01/12");
   assert.equal(e2.settings.subject_line, "🔴 ESTAMOS AO VIVO 🔴 - Dezembro é realmente um mês ruim para captar alunos? - 01/12");
   assert.deepEqual(e1.recipients, { list_id: "LISTA1", segment_opts: { saved_segment_id: 77 } });
   assert.ok(e1.html!.includes(`https://www.youtube.com/watch?v=${r.videoId}`));
   assert.ok(e1.html!.includes(`https://i.ytimg.com/vi/${r.videoId}/maxresdefault.jpg`));
   assert.ok(e1.html!.includes("Tema de hoje: Dezembro é realmente um mês ruim para captar alunos?"));
+  assert.ok(e1.html!.includes("Às 12h15 (horário de Brasília)"));
+  assert.ok(!/11h15|GMT-4/.test(e1.html!), "nenhum horário de Campo Grande no texto");
   assert.ok(e1.html!.includes("*|UNSUB|*"));
   const it = await itemOf(id24(1), NOW);
   assert.deepEqual(it.emails, { 1: "agendado", 2: "agendado", falta: false });
@@ -394,7 +396,7 @@ test("live recriada (vídeo novo): o email agendado é corrigido para o link nov
   const r2 = await scheduleCard({ cardId: id24(1) }, NOW);
   assert.notEqual(r1.videoId, r2.videoId);
   assert.equal(S.mc.campanhas.length, 2, "reaproveitou as campanhas do dia");
-  assert.ok(S.mc.campanhas.every((c) => c.status === "schedule" && c.settings.title.endsWith(r2.videoId) && c.html!.includes(r2.videoId)));
+  assert.ok(S.mc.campanhas.every((c) => c.status === "schedule" && c.settings.title.includes(r2.videoId) && c.html!.includes(r2.videoId)));
 });
 
 test("live apagada no YouTube: os emails dela aparecem como órfãos e são cancelados", async () => {
@@ -449,8 +451,8 @@ test("duas lives na mesma data: cada uma fica com os seus emails", async () => {
   assert.notEqual(a.videoId, b.videoId);
   const agendadas = S.mc.campanhas.filter((c) => c.status === "schedule");
   assert.equal(agendadas.length, 4);
-  assert.equal(agendadas.filter((c) => c.settings.title.endsWith(a.videoId)).length, 2);
-  assert.equal(agendadas.filter((c) => c.settings.title.endsWith(b.videoId)).length, 2);
+  assert.equal(agendadas.filter((c) => c.settings.title.includes(a.videoId)).length, 2);
+  assert.equal(agendadas.filter((c) => c.settings.title.includes(b.videoId)).length, 2);
 });
 
 test("card mudou de data e a live antiga continua no canal: emails dela aparecem como 'fora' e o cron não cancela", async () => {
@@ -460,11 +462,55 @@ test("card mudou de data e a live antiga continua no canal: emails dela aparecem
   S.cards[0].dueComplete = false;
   await scheduleCard({ cardId: id24(1) }, NOW);
   const plano = await buildPlan(NOW);
-  const fora = plano.mailchimp.orfas.filter((o) => o.titulo.endsWith(r1.videoId));
+  const fora = plano.mailchimp.orfas.filter((o) => o.titulo.includes(r1.videoId));
   assert.equal(fora.length, 2);
   assert.ok(fora.every((o) => o.motivo === "fora"));
   await autoSchedule(NOW);
-  assert.ok(S.mc.campanhas.filter((c) => c.settings.title.endsWith(r1.videoId)).every((c) => c.status === "schedule"), "cron não mexe");
+  assert.ok(S.mc.campanhas.filter((c) => c.settings.title.includes(r1.videoId)).every((c) => c.status === "schedule"), "cron não mexe");
   await cancelOrphanEmails(NOW, true); // botão do painel
-  assert.ok(S.mc.campanhas.filter((c) => c.settings.title.endsWith(r1.videoId)).every((c) => c.status === "save"));
+  assert.ok(S.mc.campanhas.filter((c) => c.settings.title.includes(r1.videoId)).every((c) => c.status === "save"));
+});
+
+test("texto do email mudou de versão: campanhas já agendadas aparecem para corrigir e são refeitas", async () => {
+  ligarMailchimp();
+  const r = await scheduleCard({ cardId: id24(1) }, NOW);
+  for (const c of S.mc.campanhas) c.settings.title = c.settings.title.replace(/ · v\d+$/, ""); // como as do modelo antigo
+  assert.deepEqual((await itemOf(id24(1), NOW)).emails, { 1: "desatualizado", 2: "desatualizado", falta: true });
+  await scheduleEmailsForCard(id24(1), NOW);
+  assert.equal(S.mc.campanhas.length, 2, "reaproveitou");
+  assert.ok(S.mc.campanhas.every((c) => c.status === "schedule" && c.settings.title === c.settings.title.replace(/ · v\d+$/, "") + " · v2"));
+  assert.ok(S.mc.campanhas.every((c) => c.settings.title.includes(r.videoId)));
+});
+
+test("faltando menos de 10 min: email do modelo antigo (mesmo link) não é cancelado", async () => {
+  ligarMailchimp();
+  await scheduleCard({ cardId: id24(1) }, NOW);
+  for (const c of S.mc.campanhas) c.settings.title = c.settings.title.replace(/ · v\d+$/, "");
+  const quase = new Date("2026-12-01T11:10:00Z"); // 07h10 em Campo Grande
+  const r = await scheduleEmailsForCard(id24(1), quase);
+  const e1 = S.mc.campanhas.find((c) => c.settings.title.includes("· E1 ·"))!;
+  assert.equal(e1.status, "schedule", "segue agendado");
+  assert.ok(!r.problems.some((x) => /cancelado|não agendado/.test(x)), r.problems.join());
+  const e2 = S.mc.campanhas.find((c) => c.settings.title.includes("· E2 ·"))!;
+  assert.ok(e2.settings.title.endsWith(" · v2"), "o das 11h15 ainda dá tempo: foi refeito");
+});
+
+test("faltando menos de 10 min com a campanha nova E a antiga agendadas: só uma sai", async () => {
+  ligarMailchimp();
+  await scheduleCard({ cardId: id24(1) }, NOW);
+  const e1 = S.mc.campanhas.find((c) => c.settings.title.includes("· E1 ·"))!;
+  // sobra do modelo antigo, mesmo vídeo e lista, que um cancelamento anterior não conseguiu tirar
+  S.mc.campanhas.push({ ...e1, id: "mcVelha", settings: { ...e1.settings, title: e1.settings.title.replace(/ · v\d+$/, "") } });
+  await scheduleEmailsForCard(id24(1), new Date("2026-12-01T11:10:00Z"));
+  assert.equal(S.mc.campanhas.filter((c) => c.settings.title.includes("· E1 ·") && c.status === "schedule").length, 1);
+});
+
+test("refazer o texto falha no meio: o email volta a ficar agendado como estava", async () => {
+  ligarMailchimp();
+  await scheduleCard({ cardId: id24(1) }, NOW);
+  for (const c of S.mc.campanhas) c.settings.title = c.settings.title.replace(/ · v\d+$/, "");
+  S.mc.falharAgendamento = true; // o schedule falha; a nova tentativa de voltar também
+  const r = await scheduleEmailsForCard(id24(1), NOW);
+  assert.ok(r.problems.every((x) => /DESAGENDADO/.test(x)), r.problems.join());
+  S.mc.falharAgendamento = false;
 });
