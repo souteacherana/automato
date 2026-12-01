@@ -1,0 +1,28 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #0f1d24; color: #f3e6c6; font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { margin: 0; letter-spacing: 0.12em; }
+h2 { font-size: 17px; margin-top: 32px; }
+.sub { margin-top: 4px; opacity: 0.75; }
+.topo, .acoes { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.topo input { flex: 1 1 280px; }
+input, textarea, select {
+  width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #3b5663;
+  background: #162a34; color: inherit; font: inherit;
+}
+input[type="range"] { padding: 0; accent-color: #c20d0d; }
+button {
+  padding: 10px 18px; border: 0; border-radius: 8px; background: #c20d0d;
+  color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+}
+button:disabled { opacity: 0.45; cursor: default; }
+button.secundario { background: #3b5663; }
+.aviso { padding: 10px 12px; border-radius: 8px; background: #4a3b14; }
+canvas { display: block; width: 100%; height: auto; margin: 16px 0; border-radius: 8px; }
+.ajustes { display: grid; gap: 16px; margin-top: 20px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.ajustes label { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.enviar { display: block; max-width: 420px; }
+.galeria { display: grid; gap: 8px; margin-top: 12px; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+button.foto { padding: 0; background: none; border: 3px solid transparent; overflow: hidden; opacity: 1; }
+button.foto.ativa { border-color: #c20d0d; }
+.foto img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }

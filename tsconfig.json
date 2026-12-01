@@ -14,8 +14,9 @@
     "jsx": "react-jsx",
     "incremental": true,
     "plugins": [{ "name": "next" }],
-    "paths": { "@/*": ["./src/*"] }
+    "allowImportingTsExtensions": true,
+    "paths": { "@/*": ["./src/*"], "@capa/*": ["./gerador-capas/lib/*"] }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts", ".next/dev/types/**/*.ts", "**/*.mts"],
-  "exclude": ["node_modules", "**/*.test.ts", "**/*.test.mts"]
+  "exclude": ["node_modules", "gerador-capas", "**/*.test.ts", "**/*.test.mts"]
 }

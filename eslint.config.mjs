@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // O gerador de capas é outro app, com config própria.
+    "gerador-capas/**",
   ]),
 ]);
 

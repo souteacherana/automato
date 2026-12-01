@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { LiveItem } from "@/lib/planner";
+import { EditorCapa, type FontesCapa } from "./editor-capa";
 
 const MAX_THUMB = 2 * 1024 * 1024;
 const WD = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
@@ -33,9 +34,15 @@ async function fitThumb(file: File): Promise<Blob> {
 
 type RowState = { busy?: boolean; error?: string; note?: string; videoId?: string; thumb?: File | null; thumbUrl?: string };
 
-export function LivesBoard({ items, ytReady }: { items: LiveItem[]; ytReady: boolean }) {
+export function LivesBoard({ items, ytReady, fontes }: { items: LiveItem[]; ytReady: boolean; fontes: FontesCapa }) {
   const router = useRouter();
   const [rows, setRows] = useState<Record<string, RowState>>({});
+  const [editando, setEditando] = useState<LiveItem | null>(null);
+  // Sempre o estado atual (o "Criar as prontas" roda em sequência e precisa ver o que mudou no meio).
+  const rowsRef = useRef(rows);
+  useEffect(() => {
+    rowsRef.current = rows;
+  }, [rows]);
   const [bulk, setBulk] = useState(false);
   const patch = (id: string, p: Partial<RowState>) => setRows((r) => ({ ...r, [id]: { ...r[id], ...p } }));
 
@@ -44,7 +51,7 @@ export function LivesBoard({ items, ytReady }: { items: LiveItem[]; ytReady: boo
     try {
       const fd = new FormData();
       fd.set("cardId", it.cardId);
-      const file = rows[it.cardId]?.thumb;
+      const file = rowsRef.current[it.cardId]?.thumb;
       if (file) fd.set("thumb", await fitThumb(file), file.name);
       const r = await fetch("/api/schedule", { method: "POST", body: fd });
       const j = await r.json();
@@ -74,6 +81,14 @@ export function LivesBoard({ items, ytReady }: { items: LiveItem[]; ytReady: boo
     } finally {
       patch(it.cardId, { busy: false });
     }
+  }
+
+  /** Live já agendada: troca a thumb no YouTube na hora. Pendente: guarda para enviar ao criar. */
+  function aplicarThumb(it: LiveItem, videoId: string | null | undefined, file: File) {
+    if (videoId) return replaceThumb(it, videoId, file);
+    const antiga = rows[it.cardId]?.thumbUrl;
+    if (antiga) URL.revokeObjectURL(antiga);
+    patch(it.cardId, { thumb: file, thumbUrl: URL.createObjectURL(file), note: "Thumb pronta: vai junto ao criar a live." });
   }
 
   const effective = (it: LiveItem) => (rows[it.cardId]?.videoId ? "agendada" : it.status);
@@ -152,18 +167,22 @@ export function LivesBoard({ items, ytReady }: { items: LiveItem[]; ytReady: boo
               {muted ? (
                 <div className="hidden md:block" />
               ) : (
-              <Thumb
-                className="col-start-2 md:col-start-auto"
-                videoId={status === "agendada" ? videoId : null}
-                localUrl={st.thumbUrl}
-                fromCard={!!it.thumb}
-                disabled={muted || st.busy || !ytReady}
-                onPick={(file) =>
-                  status === "agendada" && videoId
-                    ? replaceThumb(it, videoId, file)
-                    : patch(it.cardId, { thumb: file, thumbUrl: URL.createObjectURL(file) })
-                }
-              />
+                <div className="col-start-2 flex flex-col items-start gap-1.5 md:col-start-auto">
+                  <Thumb
+                    videoId={status === "agendada" ? videoId : null}
+                    localUrl={st.thumbUrl}
+                    fromCard={!!it.thumb}
+                    disabled={muted || st.busy || bulk || !ytReady}
+                    onPick={(file) => aplicarThumb(it, status === "agendada" ? videoId : null, file)}
+                  />
+                  <button
+                    onClick={() => setEditando(it)}
+                    disabled={st.busy || bulk}
+                    className="text-[12px] font-medium text-navy underline-offset-4 hover:underline disabled:text-muted disabled:no-underline"
+                  >
+                    Gerar thumb com foto da Ana
+                  </button>
+                </div>
               )}
 
               <div className="col-start-2 md:col-start-auto md:text-right">
@@ -190,6 +209,20 @@ export function LivesBoard({ items, ytReady }: { items: LiveItem[]; ytReady: boo
           );
         })}
       </ol>
+
+      {editando && (
+        <EditorCapa
+          titulo={editando.title}
+          fontes={fontes}
+          onFechar={() => setEditando(null)}
+          onUsar={(file) => {
+            const it = editando;
+            setEditando(null);
+            const videoId = rows[it.cardId]?.videoId ?? it.videoId;
+            aplicarThumb(it, effective(it) === "agendada" ? videoId : null, file);
+          }}
+        />
+      )}
     </section>
   );
 }

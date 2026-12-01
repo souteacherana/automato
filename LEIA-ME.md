@@ -22,7 +22,10 @@ com o mesmo título no canal (inclusive as que você agendou à mão).
 A expert só cola o texto no card, como já faz. Você:
 1. Abre o painel: ele importa as lives da semana do Trello.
 2. Clica **Criar live** em cada uma, ou **Criar as prontas** de uma vez.
-3. Thumb: clique no quadro da thumb para escolher a imagem (antes de criar, ou depois para trocar).
+3. Thumb: clique **Gerar thumb com foto da Ana** embaixo do quadro da thumb. O painel monta a capa com o título da live
+   e uma foto da Ana (dá para trocar a foto, as linhas e a linha em vermelho) e **Usar esta thumb** já a coloca na live:
+   antes de criar, ela vai junto; numa live já agendada, troca no YouTube na hora.
+   Se preferir uma imagem pronta, clique no próprio quadro da thumb e escolha o arquivo.
 
 Live marcada **Precisa de ajuste** tem algo fora do padrão no card (ex.: sem a linha 📌): o painel diz o quê;
 arrume no Trello e clique **Atualizar do Trello**.
@@ -68,6 +71,24 @@ arrume no Trello e clique **Atualizar do Trello**.
 Opcionais: `YOUTUBE_PLAYLIST_ID`, `YOUTUBE_PRIVACY` (`public`/`unlisted`/`private`, padrão `public`),
 `TRELLO_MARK_COMPLETE` (`false` para não marcar o card como concluído), `TRELLO_LISTS` (nomes das listas).
 
+### 4. Fotos da Ana (Vercel Blob, para as thumbs)
+1. Na Vercel, abra o projeto ➜ **Storage ➜ Create ➜ Blob** ➜ crie e conecte ao projeto (Production, Preview e
+   Development), com **"Add a read-write token"** marcado. Faça **Redeploy**.
+2. No computador onde estão as fotos, grave o `BLOB_READ_WRITE_TOKEN` em `gerador-capas/.env.local` e rode
+   (uma vez, e de novo quando entrarem fotos novas no `fotos.json`):
+   ```powershell
+   cd gerador-capas
+   npm install
+   npm run enviar-fotos -- "C:\caminho\Dia 1 - Fotos Editadas" "C:\caminho\DIa 2 - Fotos Editadas"
+   ```
+   O script reduz cada foto (até 2400 px), envia a foto e uma miniatura e grava um índice. Fotos que já estão lá
+   são puladas (`--forcar` reenvia todas e apaga as versões antigas). O token é uma senha: não compartilhe nem suba no git.
+
+O Blob é **público**, mas nenhum endereço é adivinhável: cada arquivo ganha um sufixo aleatório, e os endereços
+ficam num índice que só se acha com o token. O painel busca as fotos no servidor e só as entrega com login;
+os endereços reais nunca aparecem no navegador. (Para um Blob privado de verdade, é preciso criar outro Blob
+escolhendo **Private**: o tipo não muda depois de criado, e o código teria de voltar a usar `access: "private"`.)
+
 ### Modo automático (opcional)
 Com `AUTO_SCHEDULE=true` e `CRON_SECRET` definidos, a Vercel roda todo dia às 09h (Brasília) e agenda sozinha
 as lives prontas dos próximos 7 dias (`AUTO_DAYS_AHEAD`). Cards fora do padrão ficam para você revisar no painel.
@@ -79,7 +100,8 @@ npm install
 npm run dev
 ```
 Crie `painel/.env.local` com as mesmas variáveis. Com `DEMO_MODE=1` o painel mostra dados de exemplo
-sem precisar de Trello/YouTube (só funciona local, nunca em produção).
+sem precisar de Trello/YouTube (só funciona local, nunca em produção). Para testar as thumbs sem o Blob,
+`FOTOS_LOCAIS` aponta para as pastas com as fotos originais, separadas por `;` (também só local).
 
 Testes (leitor de cards + fluxo completo com Trello/YouTube simulados): `npm test`.
 

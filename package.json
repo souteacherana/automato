@@ -10,6 +10,7 @@
     "test": "node --conditions=react-server --import tsx --test src/lib/parse.test.mts src/lib/planner.test.mts"
   },
   "dependencies": {
+    "@vercel/blob": "^2.9.0",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
