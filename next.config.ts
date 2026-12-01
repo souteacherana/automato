@@ -1,10 +1,9 @@
 import type { NextConfig } from "next";
 
+// Painel privado que sempre lê dados ao vivo (Trello/YouTube): sem Cache Components.
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
   turbopack: {
+    root: __dirname,
     rules: {
       "*.css": {
         loaders: ["@tailwindcss/turbopack"],

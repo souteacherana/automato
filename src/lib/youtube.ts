@@ -1,0 +1,196 @@
+import "server-only";
+import { env } from "./env";
+import { imageKind } from "./parse";
+
+const API = "https://www.googleapis.com/youtube/v3";
+const UPLOAD = "https://www.googleapis.com/upload/youtube/v3";
+export const YT_SCOPE = "https://www.googleapis.com/auth/youtube";
+
+let cached: { token: string; exp: number } | null = null;
+
+export class YouTubeNotConnected extends Error {}
+
+async function accessToken(): Promise<string> {
+  if (cached && cached.exp > Date.now() + 60_000) return cached.token;
+  const e = env();
+  if (!e.YOUTUBE_REFRESH_TOKEN) throw new YouTubeNotConnected("YouTube ainda não conectado.");
+  const r = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: e.GOOGLE_CLIENT_ID,
+      client_secret: e.GOOGLE_CLIENT_SECRET,
+      refresh_token: e.YOUTUBE_REFRESH_TOKEN,
+      grant_type: "refresh_token",
+    }),
+    cache: "no-store",
+  });
+  const j = await r.json();
+  if (!r.ok) throw new YouTubeNotConnected(`Autorização do YouTube inválida/expirada (${j.error ?? r.status}). Conecte de novo.`);
+  cached = { token: j.access_token, exp: Date.now() + j.expires_in * 1000 };
+  return cached.token;
+}
+
+async function yt<T>(method: string, path: string, params: Record<string, string>, body?: unknown, base = API): Promise<T> {
+  const url = new URL(base + path);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  const init: RequestInit = { method, headers: { Authorization: `Bearer ${await accessToken()}` }, cache: "no-store" };
+  if (body instanceof ArrayBuffer || body instanceof Uint8Array) {
+    init.body = body as BodyInit;
+  } else if (body !== undefined) {
+    (init.headers as Record<string, string>)["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  const r = await fetch(url, init);
+  const text = await r.text();
+  if (!r.ok) {
+    let msg = text.slice(0, 300);
+    try {
+      msg = JSON.parse(text).error?.message ?? msg;
+    } catch {}
+    throw new Error(`YouTube ${path}: ${msg}`);
+  }
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+export async function myChannel(): Promise<{ id: string; title: string } | null> {
+  const r = await yt<{ items?: { id: string; snippet: { title: string } }[] }>("GET", "/channels", { part: "id,snippet", mine: "true" });
+  const c = r.items?.[0];
+  return c ? { id: c.id, title: c.snippet.title } : null;
+}
+
+/** Trava de segurança: só opera no canal confirmado em YOUTUBE_CHANNEL_ID. */
+export async function assertChannel(): Promise<{ id: string; title: string }> {
+  const ch = await myChannel();
+  const expected = env().YOUTUBE_CHANNEL_ID;
+  if (!ch) throw new Error("A conta conectada não tem canal no YouTube.");
+  if (!expected) throw new Error("YOUTUBE_CHANNEL_ID não configurado.");
+  if (ch.id !== expected) throw new Error(`Conectado no canal "${ch.title}" (${ch.id}), mas o esperado é ${expected}. Conecte o canal certo.`);
+  return ch;
+}
+
+export type Upcoming = { id: string; title: string; start: string };
+
+export async function upcoming(): Promise<Upcoming[]> {
+  const out: Upcoming[] = [];
+  let pageToken = "";
+  do {
+    const r = await yt<{ items: { id: string; snippet: { title: string; scheduledStartTime?: string } }[]; nextPageToken?: string }>(
+      "GET",
+      "/liveBroadcasts",
+      { part: "id,snippet", broadcastStatus: "upcoming", broadcastType: "all", maxResults: "50", ...(pageToken ? { pageToken } : {}) },
+    );
+    for (const b of r.items ?? []) out.push({ id: b.id, title: b.snippet.title, start: b.snippet.scheduledStartTime ?? "" });
+    pageToken = r.nextPageToken ?? "";
+  } while (pageToken);
+  return out;
+}
+
+export async function broadcastExists(id: string): Promise<boolean> {
+  return (await existingBroadcasts([id])).has(id);
+}
+
+/** Quais destes ids ainda existem no canal (uma chamada, até 50 ids). */
+export async function existingBroadcasts(ids: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    const r = await yt<{ items?: { id: string }[] }>("GET", "/liveBroadcasts", { part: "id", id: chunk.join(","), maxResults: "50" });
+    for (const b of r.items ?? []) out.add(b.id);
+  }
+  return out;
+}
+
+/** Garante a live vinculada à chave de stream (para lives encontradas/recuperadas). */
+export async function ensureBound(id: string): Promise<string | null> {
+  const streamId = env().YOUTUBE_STREAM_ID;
+  if (!streamId) return null;
+  try {
+    const r = await yt<{ items?: { contentDetails?: { boundStreamId?: string } }[] }>("GET", "/liveBroadcasts", { part: "contentDetails", id });
+    if (r.items?.[0]?.contentDetails?.boundStreamId) return null;
+    await yt("POST", "/liveBroadcasts/bind", { part: "id", id, streamId });
+    return null;
+  } catch (err) {
+    return `chave de stream: ${(err as Error).message}`;
+  }
+}
+
+export async function createBroadcast(p: { title: string; description: string; startIso: string }): Promise<string> {
+  const e = env();
+  const b = await yt<{ id: string }>("POST", "/liveBroadcasts", { part: "snippet,status,contentDetails" }, {
+    snippet: { title: p.title, description: p.description, scheduledStartTime: p.startIso },
+    status: { privacyStatus: e.YOUTUBE_PRIVACY, selfDeclaredMadeForKids: false },
+    contentDetails: {
+      enableAutoStart: false,
+      enableAutoStop: true,
+      enableDvr: true,
+      recordFromStart: true,
+      latencyPreference: "normal",
+      monitorStream: { enableMonitorStream: false },
+    },
+  });
+  return b.id;
+}
+
+/** Passos depois de criar. Falha em um não derruba os outros: vira aviso. */
+export async function finishBroadcast(id: string, p: { title: string; description: string }): Promise<string[]> {
+  const e = env();
+  const problems: string[] = [];
+  if (e.YOUTUBE_STREAM_ID) {
+    try {
+      await yt("POST", "/liveBroadcasts/bind", { part: "id", id, streamId: e.YOUTUBE_STREAM_ID });
+    } catch (err) {
+      problems.push(`chave de stream: ${(err as Error).message}`);
+    }
+  }
+  try {
+    await yt("PUT", "/videos", { part: "snippet" }, {
+      id,
+      snippet: { title: p.title, description: p.description, categoryId: e.YOUTUBE_CATEGORY_ID, defaultLanguage: "pt-BR", defaultAudioLanguage: "pt-BR" },
+    });
+  } catch (err) {
+    problems.push(`categoria: ${(err as Error).message}`);
+  }
+  if (e.YOUTUBE_PLAYLIST_ID) {
+    try {
+      await yt("POST", "/playlistItems", { part: "snippet" }, {
+        snippet: { playlistId: e.YOUTUBE_PLAYLIST_ID, resourceId: { kind: "youtube#video", videoId: id } },
+      });
+    } catch (err) {
+      problems.push(`playlist: ${(err as Error).message}`);
+    }
+  }
+  return problems;
+}
+
+export async function setThumbnail(videoId: string, bytes: ArrayBuffer): Promise<void> {
+  const type = imageKind(bytes);
+  if (!type) throw new Error("a thumbnail precisa ser PNG ou JPG");
+  if (bytes.byteLength > 2 * 1024 * 1024) throw new Error("thumbnail maior que 2 MB");
+  const url = new URL(UPLOAD + "/thumbnails/set");
+  url.searchParams.set("videoId", videoId);
+  url.searchParams.set("uploadType", "media");
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${await accessToken()}`, "Content-Type": type },
+    body: bytes,
+    cache: "no-store",
+  });
+  if (!r.ok) {
+    const t = await r.text();
+    let msg = t.slice(0, 300);
+    try {
+      msg = JSON.parse(t).error?.message ?? msg;
+    } catch {}
+    throw new Error(`thumbnail: ${msg}`);
+  }
+}
+
+export async function listStreams(): Promise<{ id: string; title: string; status: string }[]> {
+  const r = await yt<{ items?: { id: string; snippet: { title: string }; status: { streamStatus: string } }[] }>(
+    "GET",
+    "/liveStreams",
+    { part: "id,snippet,status", mine: "true", maxResults: "50" },
+  );
+  return (r.items ?? []).map((s) => ({ id: s.id, title: s.snippet.title, status: s.status.streamStatus }));
+}

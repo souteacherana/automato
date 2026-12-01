@@ -1,0 +1,87 @@
+# Painel "Lives da semana": Trello ➜ YouTube
+
+Painel web (Next.js, roda na Vercel) que lê os cards das lives no Trello e agenda as lives no YouTube.
+
+## Como ele lê o card da expert
+
+| No card                                                    | No YouTube                                    |
+|------------------------------------------------------------|-----------------------------------------------|
+| Nome `LIVE - 01/12` (ou `LIVE 01/12`)                       | Dia da live, sempre às 11h15 Campo Grande (12h15 Brasília) |
+| Linha em negrito depois de `📌 Hoje, às 12h15, no YouTube:` | Título                                        |
+| Texto inteiro da descrição (sem a formatação)               | Descrição                                     |
+| Imagem anexada ao card (se tiver)                           | Thumbnail                                     |
+
+Listas lidas: SEGUNDA-FEIRA, TERÇA-FEIRA, QUARTA-FEIRA e QUINTA-FEIRA do quadro.
+Depois de agendar, o painel comenta o link no card (com a data, porque o card é reaproveitado toda semana)
+e marca o card como concluído ✅.
+
+**Nunca duplica:** antes de criar, confere o comentário da semana no card e se já existe live
+com o mesmo título no canal (inclusive as que você agendou à mão).
+
+## No dia a dia
+A expert só cola o texto no card, como já faz. Você:
+1. Abre o painel: ele importa as lives da semana do Trello.
+2. Clica **Criar live** em cada uma, ou **Criar as prontas** de uma vez.
+3. Thumb: clique no quadro da thumb para escolher a imagem (antes de criar, ou depois para trocar).
+
+Live marcada **Precisa de ajuste** tem algo fora do padrão no card (ex.: sem a linha 📌): o painel diz o quê;
+arrume no Trello e clique **Atualizar do Trello**.
+
+---
+
+## Configuração (uma vez só)
+
+### 1. Google / YouTube
+1. https://console.cloud.google.com ➜ crie um projeto ➜ **APIs e serviços ➜ Biblioteca** ➜ ative **YouTube Data API v3**.
+2. **Tela de consentimento OAuth** ➜ Externo ➜ preencha ➜ adicione seu e-mail em *Usuários de teste* ➜ **Publicar app**
+   (senão a conexão expira a cada 7 dias).
+3. **Credenciais ➜ Criar ➜ ID do cliente OAuth ➜ Aplicativo da Web**. Em *URIs de redirecionamento autorizados* adicione:
+   - `http://localhost:3000/api/oauth/callback`
+   - `https://SEU-PROJETO.vercel.app/api/oauth/callback`
+4. Copie o **Client ID** e o **Client Secret**.
+
+### 2. Trello (logado na conta que vê o quadro "Henrique - Solicitações")
+1. https://trello.com/power-ups/admin ➜ **Novo** ➜ crie um Power-Up (ex.: "Agendador"; é só para o Trello liberar a chave, não instala nada no quadro) ➜ **Chave de API** ➜ gerar.
+2. Ao lado da chave, clique em **Token** ➜ **Permitir**. Copie a chave e o token.
+3. Link do quadro: abra o quadro e copie a URL (`https://trello.com/b/XXXXXXXX/...`).
+
+### 3. Vercel
+1. Suba a pasta `painel` para um repositório no GitHub e importe em https://vercel.com/new
+   (ou rode `npx vercel` dentro da pasta `painel`).
+2. Em **Settings ➜ Environment Variables**, cadastre:
+
+| Variável               | Valor                                                         |
+|------------------------|---------------------------------------------------------------|
+| `APP_PASSWORD`         | senha para entrar no painel                                   |
+| `SESSION_SECRET`       | texto aleatório longo (ex.: gere com `openssl rand -hex 32`)  |
+| `TRELLO_KEY`           | chave do Trello                                               |
+| `TRELLO_TOKEN`         | token do Trello                                               |
+| `TRELLO_BOARD`         | link do quadro                                                |
+| `GOOGLE_CLIENT_ID`     | do passo 1                                                    |
+| `GOOGLE_CLIENT_SECRET` | do passo 1                                                    |
+| `CRON_SECRET`          | texto aleatório (só se for usar o modo automático)            |
+
+3. Faça o deploy, entre no painel e clique **Conectar YouTube**. Escolha a conta e o **canal da Ana**.
+   A tela seguinte mostra `YOUTUBE_CHANNEL_ID`, `YOUTUBE_REFRESH_TOKEN` e as chaves de transmissão:
+   cadastre `YOUTUBE_CHANNEL_ID`, `YOUTUBE_REFRESH_TOKEN` e `YOUTUBE_STREAM_ID` na Vercel e faça **Redeploy**.
+
+Opcionais: `YOUTUBE_PLAYLIST_ID`, `YOUTUBE_PRIVACY` (`public`/`unlisted`/`private`, padrão `public`),
+`TRELLO_MARK_COMPLETE` (`false` para não marcar o card como concluído), `TRELLO_LISTS` (nomes das listas).
+
+### Modo automático (opcional)
+Com `AUTO_SCHEDULE=true` e `CRON_SECRET` definidos, a Vercel roda todo dia às 09h (Brasília) e agenda sozinha
+as lives prontas dos próximos 7 dias (`AUTO_DAYS_AHEAD`). Cards fora do padrão ficam para você revisar no painel.
+
+## Rodar no computador
+```powershell
+cd painel
+npm install
+npm run dev
+```
+Crie `painel/.env.local` com as mesmas variáveis. Com `DEMO_MODE=1` o painel mostra dados de exemplo
+sem precisar de Trello/YouTube (só funciona local, nunca em produção).
+
+Testes (leitor de cards + fluxo completo com Trello/YouTube simulados): `npm test`.
+
+> Enquanto agenda, o painel deixa por alguns segundos um comentário "[agendador-trava …] agendando esta live…"
+> no card e apaga em seguida. É a trava que impede duas lives iguais se o cron e um clique rodarem juntos.

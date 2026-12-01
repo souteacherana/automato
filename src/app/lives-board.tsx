@@ -1,0 +1,256 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import type { LiveItem } from "@/lib/planner";
+
+const MAX_THUMB = 2 * 1024 * 1024;
+const WD = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+const MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+
+function dateParts(dateKey: string | null) {
+  if (!dateKey) return { day: "—", sub: "sem data" };
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const wd = WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  return { day: String(d).padStart(2, "0"), sub: `${wd} · ${MONTHS[m - 1]}` };
+}
+
+/** YouTube aceita só PNG/JPG até 2 MB: converte/reduz quando precisa. */
+async function fitThumb(file: File): Promise<Blob> {
+  if (file.size <= MAX_THUMB && /^image\/(png|jpeg)$/.test(file.type)) return file;
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 1920 / bmp.width);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bmp.width * scale);
+  canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext("2d")!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  for (const q of [0.92, 0.85, 0.75, 0.65]) {
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", q));
+    if (blob && blob.size <= MAX_THUMB) return blob;
+  }
+  throw new Error("Não consegui deixar a imagem abaixo de 2 MB.");
+}
+
+type RowState = { busy?: boolean; error?: string; note?: string; videoId?: string; thumb?: File | null; thumbUrl?: string };
+
+export function LivesBoard({ items, ytReady }: { items: LiveItem[]; ytReady: boolean }) {
+  const router = useRouter();
+  const [rows, setRows] = useState<Record<string, RowState>>({});
+  const [bulk, setBulk] = useState(false);
+  const patch = (id: string, p: Partial<RowState>) => setRows((r) => ({ ...r, [id]: { ...r[id], ...p } }));
+
+  async function create(it: LiveItem): Promise<boolean> {
+    patch(it.cardId, { busy: true, error: undefined, note: undefined });
+    try {
+      const fd = new FormData();
+      fd.set("cardId", it.cardId);
+      const file = rows[it.cardId]?.thumb;
+      if (file) fd.set("thumb", await fitThumb(file), file.name);
+      const r = await fetch("/api/schedule", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? "Erro ao criar");
+      patch(it.cardId, { videoId: j.videoId, note: j.problems?.length ? `Criada, com avisos: ${j.problems.join("; ")}` : undefined });
+      return true;
+    } catch (e) {
+      patch(it.cardId, { error: (e as Error).message });
+      return false;
+    } finally {
+      patch(it.cardId, { busy: false });
+    }
+  }
+
+  async function replaceThumb(it: LiveItem, videoId: string, file: File) {
+    patch(it.cardId, { busy: true, error: undefined, note: undefined, thumb: file, thumbUrl: URL.createObjectURL(file) });
+    try {
+      const fd = new FormData();
+      fd.set("videoId", videoId);
+      fd.set("thumb", await fitThumb(file), file.name);
+      const r = await fetch("/api/thumb", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? "Erro ao enviar a thumb");
+      patch(it.cardId, { note: "Thumb atualizada no YouTube." });
+    } catch (e) {
+      patch(it.cardId, { error: (e as Error).message });
+    } finally {
+      patch(it.cardId, { busy: false });
+    }
+  }
+
+  const effective = (it: LiveItem) => (rows[it.cardId]?.videoId ? "agendada" : it.status);
+  const ready = items.filter((i) => effective(i) === "pendente");
+  const done = items.filter((i) => effective(i) === "agendada").length;
+
+  async function createAll() {
+    setBulk(true);
+    for (const it of ready) await create(it);
+    setBulk(false);
+    router.refresh();
+  }
+
+  if (!items.length) {
+    return <p className="border-y border-line py-16 text-center text-muted">Nenhum card de live nas listas de segunda a quinta.</p>;
+  }
+
+  return (
+    <section>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <p className="text-sm text-muted">
+          <span className="font-semibold text-navy">{done}</span> de {items.length} criadas no YouTube
+        </p>
+        <div className="flex items-center gap-5">
+          <button onClick={() => router.refresh()} className="text-sm text-muted underline-offset-4 hover:text-navy hover:underline">
+            Atualizar do Trello
+          </button>
+          <button
+            disabled={!ytReady || !ready.length || bulk}
+            onClick={createAll}
+            className="rounded-full bg-brand px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[color-mix(in_oklch,var(--red)_85%,black)] disabled:cursor-default disabled:bg-line disabled:text-muted"
+          >
+            {bulk ? "Criando…" : ready.length ? `Criar ${ready.length === 1 ? "a live pronta" : `as ${ready.length} prontas`}` : "Nada para criar"}
+          </button>
+        </div>
+      </div>
+
+      <ol className="border-t border-navy/80">
+        {items.map((it) => {
+          const st = rows[it.cardId] ?? {};
+          const status = effective(it);
+          const videoId = st.videoId ?? it.videoId;
+          const { day, sub } = dateParts(it.dateKey);
+          const muted = status === "passou";
+          return (
+            <li
+              key={it.cardId}
+              className={`grid grid-cols-[64px_1fr] items-center gap-x-6 gap-y-4 border-b border-line py-6 md:grid-cols-[72px_1fr_168px_150px] ${muted ? "opacity-55" : ""}`}
+            >
+              <div className="text-center">
+                <div className="font-serif text-[44px] leading-none font-extrabold text-navy lining-nums tabular-nums">{day}</div>
+                <div className="mt-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">{sub}</div>
+              </div>
+
+              <div className="min-w-0">
+                <h2 className="text-[17px] leading-snug font-semibold text-pretty text-navy">
+                  {it.title || <span className="font-normal text-muted italic">Título não encontrado no card</span>}
+                </h2>
+                <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted">
+                  <Status status={status} />
+                  <span>11h15 · 12h15 Brasília</span>
+                  <a href={it.cardUrl} target="_blank" rel="noopener" className="underline-offset-4 hover:text-navy hover:underline">
+                    {it.cardName} ↗
+                  </a>
+                </p>
+                {status === "revisar" && (
+                  <p className="mt-2 text-[13px] text-amber-800">Arrume no Trello: {it.problems.join("; ")}.</p>
+                )}
+                {it.problems.some((p) => p.includes("apagada")) && status !== "revisar" && (
+                  <p className="mt-2 text-[13px] text-amber-800">A live anterior foi apagada do YouTube; dá para criar de novo.</p>
+                )}
+                {st.error && <p className="mt-2 text-[13px] text-brand">{st.error}</p>}
+                {st.note && <p className="mt-2 text-[13px] text-emerald-800">{st.note}</p>}
+              </div>
+
+              {muted ? (
+                <div className="hidden md:block" />
+              ) : (
+              <Thumb
+                className="col-start-2 md:col-start-auto"
+                videoId={status === "agendada" ? videoId : null}
+                localUrl={st.thumbUrl}
+                fromCard={!!it.thumb}
+                disabled={muted || st.busy || !ytReady}
+                onPick={(file) =>
+                  status === "agendada" && videoId
+                    ? replaceThumb(it, videoId, file)
+                    : patch(it.cardId, { thumb: file, thumbUrl: URL.createObjectURL(file) })
+                }
+              />
+              )}
+
+              <div className="col-start-2 md:col-start-auto md:text-right">
+                {status === "agendada" && videoId ? (
+                  <div className="flex flex-col items-start gap-1 text-sm md:items-end">
+                    <a href={`https://youtube.com/watch?v=${videoId}`} target="_blank" rel="noopener" className="font-semibold text-navy underline-offset-4 hover:underline">
+                      Ver no YouTube ↗
+                    </a>
+                    <a href={`https://studio.youtube.com/video/${videoId}/livestreaming`} target="_blank" rel="noopener" className="text-muted underline-offset-4 hover:underline">
+                      Studio
+                    </a>
+                  </div>
+                ) : status === "pendente" ? (
+                  <button
+                    disabled={!ytReady || st.busy || bulk}
+                    onClick={async () => (await create(it)) && router.refresh()}
+                    className="w-full rounded-full bg-navy px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[color-mix(in_oklch,var(--navy)_80%,black)] disabled:cursor-default disabled:opacity-40 md:w-auto"
+                  >
+                    {st.busy ? "Criando…" : "Criar live"}
+                  </button>
+                ) : null}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}
+
+function Status({ status }: { status: LiveItem["status"] }) {
+  const map = {
+    pendente: ["bg-navy", "Pronta para criar"],
+    agendada: ["bg-brand", "Agendada"],
+    revisar: ["bg-amber-500", "Precisa de ajuste"],
+    passou: ["bg-stone-400", "Já passou"],
+  } as const;
+  const [dot, label] = map[status];
+  return (
+    <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+      <span className={`size-1.5 rounded-full ${dot}`} />
+      {label}
+    </span>
+  );
+}
+
+function Thumb(props: {
+  className?: string;
+  videoId: string | null;
+  localUrl?: string;
+  fromCard: boolean;
+  disabled?: boolean;
+  onPick: (f: File) => void;
+}) {
+  const src = props.localUrl ?? (props.videoId ? `https://i.ytimg.com/vi/${props.videoId}/mqdefault.jpg` : null);
+  return (
+    <label
+      className={`group relative block aspect-video w-[168px] overflow-hidden rounded-md ${props.className ?? ""} ${
+        src ? "bg-line" : "border border-dashed border-line bg-card"
+      } ${props.disabled ? "pointer-events-none" : "cursor-pointer"}`}
+      title={src ? "Trocar thumb" : "Escolher thumb"}
+    >
+      {src ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={src} alt="" className="size-full object-cover" />
+      ) : (
+        <span className="flex size-full flex-col items-center justify-center text-center text-[12px] leading-tight text-muted">
+          {props.fromCard ? "Thumb do card" : "Sem thumb"}
+          <span className="mt-1 text-navy group-hover:underline">escolher imagem</span>
+        </span>
+      )}
+      {src && (
+        <span className="absolute inset-0 flex items-center justify-center bg-navy/60 text-[12px] font-semibold text-white opacity-0 transition group-hover:opacity-100">
+          Trocar thumb
+        </span>
+      )}
+      <input
+        type="file"
+        accept="image/*"
+        className="sr-only"
+        disabled={props.disabled}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) props.onPick(f);
+          e.target.value = "";
+        }}
+      />
+    </label>
+  );
+}
