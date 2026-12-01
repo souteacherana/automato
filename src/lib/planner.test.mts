@@ -21,6 +21,11 @@ let S: {
   seq: number;
   loseNextInsert: boolean;
   inserts: number;
+  mc: {
+    chamadas: number;
+    falharAgendamento: boolean;
+    campanhas: { id: string; status: string; settings: Record<string, string>; recipients: Record<string, unknown>; html?: string; quando?: string }[];
+  };
 };
 
 const desc = (title: string) => `# Hey, teacher! 🥇\n\nTexto.\n\n📌 **Hoje, às 12h15, no YouTube:**\n\n**${title}**\n\n**Te espero às 12h15!** 🚀`;
@@ -42,8 +47,14 @@ function beforeEachReset() {
     seq: 0,
     loseNextInsert: false,
     inserts: 0,
+    mc: { chamadas: 0, falharAgendamento: false, campanhas: [] },
   };
+  for (const k of ["MAILCHIMP_API_KEY", "MAILCHIMP_LIST_ID", "MAILCHIMP_SEGMENT_ID"]) delete process.env[k];
 }
+
+// Chave FALSA montada aqui (escrita inteira, o GitHub a confunde com uma chave real do Mailchimp).
+const MC_KEY = ["0123456789abcdef".repeat(2), "us14"].join("-");
+const ligarMailchimp = () => Object.assign(process.env, { MAILCHIMP_API_KEY: MC_KEY, MAILCHIMP_LIST_ID: "LISTA1", MAILCHIMP_SEGMENT_ID: "77" });
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const tick = () => new Promise((r) => setTimeout(r, 1));
@@ -120,10 +131,51 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       return json({});
     }
   }
+  if (u.hostname === "i.ytimg.com") return new Response(null, { status: p.includes("maxresdefault") ? 200 : 404 });
+
+  if (u.hostname === "us14.api.mailchimp.com") {
+    S.mc.chamadas++;
+    assert.equal((init?.headers as Record<string, string>).Authorization, `Basic ${btoa(`painel:${MC_KEY}`)}`);
+    const corpo = init?.body ? JSON.parse(String(init.body)) : null;
+    const achar = (id: string) => S.mc.campanhas.find((c) => c.id === id)!;
+    if (p === "/3.0/campaigns" && m === "GET") {
+      const so = q.get("status");
+      return json({
+        campaigns: S.mc.campanhas
+          .filter((c) => !so || c.status === so)
+          .map(({ id, status, settings, recipients }) => ({ id, status, settings: { title: settings.title }, recipients })),
+      });
+    }
+    if (p === "/3.0/campaigns" && m === "POST") {
+      const c = { id: `mc${S.mc.campanhas.length + 1}`, status: "save", settings: corpo.settings, recipients: corpo.recipients };
+      S.mc.campanhas.push(c);
+      return json({ id: c.id });
+    }
+    let r = p.match(/^\/3\.0\/campaigns\/(\w+)$/);
+    if (r && m === "PATCH") {
+      Object.assign(achar(r[1]), { settings: corpo.settings, recipients: corpo.recipients });
+      return json({});
+    }
+    r = p.match(/^\/3\.0\/campaigns\/(\w+)\/content$/);
+    if (r && m === "PUT") {
+      achar(r[1]).html = corpo.html;
+      return json({});
+    }
+    r = p.match(/^\/3\.0\/campaigns\/(\w+)\/actions\/(schedule|unschedule)$/);
+    if (r && r[2] === "schedule") {
+      if (S.mc.falharAgendamento) return json({ title: "Invalid Resource", detail: "Agendamento recusado (teste)" }, 400);
+      Object.assign(achar(r[1]), { status: "schedule", quando: corpo.schedule_time });
+      return new Response(null, { status: 204 });
+    }
+    if (r && r[2] === "unschedule") {
+      Object.assign(achar(r[1]), { status: "save", quando: undefined });
+      return new Response(null, { status: 204 });
+    }
+  }
   throw new Error(`fetch não simulado: ${m} ${u}`);
 }) as typeof fetch;
 
-const { buildPlan, scheduleCard, autoSchedule } = await import("./planner.ts");
+const { buildPlan, scheduleCard, autoSchedule, scheduleEmailsForCard, cancelOrphanEmails } = await import("./planner.ts");
 const itemOf = async (cardId: string, now: Date) => (await buildPlan(now)).items.find((i) => i.cardId === cardId)!;
 
 test("card renomeado para a semana seguinte NO DIA da live: cria a live nova", async () => {
@@ -260,4 +312,159 @@ test("card fora do padrão fica para revisar e o cron não agenda", async () => 
   const r = await autoSchedule(NOW);
   assert.equal(S.inserts, 2);
   assert.equal(r.skipped.length, 1);
+});
+
+// ── Emails do Mailchimp ──
+
+test("sem chave do Mailchimp: a live é criada e nenhum email é tocado", async () => {
+  const r = await scheduleCard({ cardId: id24(1) }, NOW);
+  assert.deepEqual(r.problems, []);
+  assert.equal(S.mc.chamadas, 0);
+  assert.equal((await itemOf(id24(1), NOW)).emails, null);
+});
+
+test("criar a live agenda os 2 emails: horário, assunto, link, thumb e destinatários", async () => {
+  ligarMailchimp();
+  const r = await scheduleCard({ cardId: id24(1) }, NOW);
+  assert.deepEqual(r.problems, []);
+  const [e1, e2] = S.mc.campanhas;
+  assert.equal(S.mc.campanhas.length, 2);
+  assert.equal(e1.quando, "2026-12-01T11:15:00.000Z", "07h15 em Campo Grande");
+  assert.equal(e2.quando, "2026-12-01T15:15:00.000Z", "11h15 em Campo Grande");
+  assert.equal(e1.status, "schedule");
+  assert.equal(e1.settings.title, `Live 2026-12-01 · E1 · ${r.videoId}`);
+  assert.equal(e1.settings.subject_line, "🔴 LIVE HOJE 🔴 - Dezembro é realmente um mês ruim para captar alunos? - 01/12");
+  assert.equal(e2.settings.subject_line, "🔴 ESTAMOS AO VIVO 🔴 - Dezembro é realmente um mês ruim para captar alunos? - 01/12");
+  assert.deepEqual(e1.recipients, { list_id: "LISTA1", segment_opts: { saved_segment_id: 77 } });
+  assert.ok(e1.html!.includes(`https://www.youtube.com/watch?v=${r.videoId}`));
+  assert.ok(e1.html!.includes(`https://i.ytimg.com/vi/${r.videoId}/maxresdefault.jpg`));
+  assert.ok(e1.html!.includes("Tema de hoje: Dezembro é realmente um mês ruim para captar alunos?"));
+  assert.ok(e1.html!.includes("*|UNSUB|*"));
+  const it = await itemOf(id24(1), NOW);
+  assert.deepEqual(it.emails, { 1: "agendado", 2: "agendado", falta: false });
+});
+
+test("rodar de novo não duplica os emails", async () => {
+  ligarMailchimp();
+  await autoSchedule(NOW);
+  await autoSchedule(NOW);
+  assert.equal(S.mc.campanhas.length, 6);
+  assert.ok(S.mc.campanhas.every((c) => c.status === "schedule"));
+});
+
+test("live criada depois das 07h15 do dia: só o email das 11h15, com aviso", async () => {
+  ligarMailchimp();
+  const manha = new Date("2026-12-01T12:00:00Z"); // 08h em Campo Grande
+  const r = await scheduleCard({ cardId: id24(1) }, manha);
+  assert.equal(S.mc.campanhas.length, 1);
+  assert.equal(S.mc.campanhas[0].quando, "2026-12-01T15:15:00.000Z");
+  assert.ok(r.problems.some((x) => /Email 1 \(07h15\) não agendado/.test(x)), r.problems.join());
+});
+
+test("live criada antes de ligar o Mailchimp: 'Agendar emails' agenda depois", async () => {
+  const r = await scheduleCard({ cardId: id24(2) }, NOW);
+  ligarMailchimp();
+  assert.equal((await itemOf(id24(2), NOW)).emails?.falta, true);
+  const e = await scheduleEmailsForCard(id24(2), NOW);
+  assert.equal(e.videoId, r.videoId);
+  assert.deepEqual(e.problems, []);
+  assert.equal(S.mc.campanhas.length, 2);
+  assert.deepEqual((await itemOf(id24(2), NOW)).emails, { 1: "agendado", 2: "agendado", falta: false });
+});
+
+test("Mailchimp recusa: a live fica criada, o aviso aparece e a nova tentativa reaproveita o rascunho", async () => {
+  ligarMailchimp();
+  S.mc.falharAgendamento = true;
+  const r = await scheduleCard({ cardId: id24(1) }, NOW);
+  assert.ok(S.bcasts.has(r.videoId));
+  assert.ok(r.problems.some((x) => x.includes("Agendamento recusado")), r.problems.join());
+  assert.equal((await itemOf(id24(1), NOW)).emails?.falta, true);
+  S.mc.falharAgendamento = false;
+  await scheduleEmailsForCard(id24(1), NOW);
+  assert.equal(S.mc.campanhas.length, 2, "não criou campanhas novas");
+  assert.ok(S.mc.campanhas.every((c) => c.status === "schedule"));
+});
+
+test("live recriada (vídeo novo): o email agendado é corrigido para o link novo", async () => {
+  ligarMailchimp();
+  const r1 = await scheduleCard({ cardId: id24(1) }, NOW);
+  S.bcasts.delete(r1.videoId); // apagaram a live no YouTube
+  S.comments = S.comments.filter((c) => !c.text.startsWith("[agendador"));
+  S.cards[0].dueComplete = false;
+  const r2 = await scheduleCard({ cardId: id24(1) }, NOW);
+  assert.notEqual(r1.videoId, r2.videoId);
+  assert.equal(S.mc.campanhas.length, 2, "reaproveitou as campanhas do dia");
+  assert.ok(S.mc.campanhas.every((c) => c.status === "schedule" && c.settings.title.endsWith(r2.videoId) && c.html!.includes(r2.videoId)));
+});
+
+test("live apagada no YouTube: os emails dela aparecem como órfãos e são cancelados", async () => {
+  ligarMailchimp();
+  const r = await scheduleCard({ cardId: id24(1) }, NOW);
+  S.bcasts.delete(r.videoId);
+  const plano = await buildPlan(NOW);
+  assert.equal(plano.mailchimp.orfas.length, 2);
+  const c = await cancelOrphanEmails(NOW);
+  assert.equal(c.canceladas, 2);
+  assert.ok(S.mc.campanhas.every((x) => x.status === "save"), "desagendadas (ficam como rascunho)");
+  assert.equal((await buildPlan(NOW)).mailchimp.orfas.length, 0);
+});
+
+test("trocar a lista: emails já agendados viram 'desatualizado' e a correção reaproveita as campanhas", async () => {
+  ligarMailchimp();
+  await scheduleCard({ cardId: id24(1) }, NOW);
+  process.env.MAILCHIMP_SEGMENT_ID = "88";
+  const it = await itemOf(id24(1), NOW);
+  assert.deepEqual(it.emails, { 1: "desatualizado", 2: "desatualizado", falta: true });
+  await scheduleEmailsForCard(id24(1), NOW);
+  assert.equal(S.mc.campanhas.length, 2);
+  assert.ok(S.mc.campanhas.every((c) => c.status === "schedule" && (c.recipients.segment_opts as { saved_segment_id: number }).saved_segment_id === 88));
+});
+
+test("modo automático completa os emails de lives já criadas", async () => {
+  await autoSchedule(NOW); // sem Mailchimp: só as lives
+  ligarMailchimp();
+  const r = await autoSchedule(NOW);
+  assert.equal(r.errors.length, 0, r.errors.join());
+  assert.equal(S.mc.campanhas.filter((c) => c.status === "schedule").length, 6);
+});
+
+test("dentro da margem: email com link antigo é cancelado em vez de sair errado", async () => {
+  ligarMailchimp();
+  const r1 = await scheduleCard({ cardId: id24(1) }, NOW);
+  S.bcasts.delete(r1.videoId);
+  S.comments = S.comments.filter((c) => !c.text.startsWith("[agendador"));
+  S.cards[0].dueComplete = false;
+  const quase = new Date("2026-12-01T11:10:00Z"); // 07h10: email 1 sairia em 5 min com o link morto
+  const r2 = await scheduleCard({ cardId: id24(1) }, quase);
+  assert.ok(r2.problems.some((x) => /Email 1 \(07h15\) cancelado/.test(x)), r2.problems.join());
+  const e1 = S.mc.campanhas.find((c) => c.settings.title.includes("· E1 ·"))!;
+  assert.equal(e1.status, "save");
+});
+
+test("duas lives na mesma data: cada uma fica com os seus emails", async () => {
+  ligarMailchimp();
+  S.cards[1].name = "LIVE - 01/12"; // card 2 também no dia 01/12, com outro título
+  const a = await scheduleCard({ cardId: id24(1) }, NOW);
+  const b = await scheduleCard({ cardId: id24(2) }, NOW);
+  assert.notEqual(a.videoId, b.videoId);
+  const agendadas = S.mc.campanhas.filter((c) => c.status === "schedule");
+  assert.equal(agendadas.length, 4);
+  assert.equal(agendadas.filter((c) => c.settings.title.endsWith(a.videoId)).length, 2);
+  assert.equal(agendadas.filter((c) => c.settings.title.endsWith(b.videoId)).length, 2);
+});
+
+test("card mudou de data e a live antiga continua no canal: emails dela aparecem como 'fora' e o cron não cancela", async () => {
+  ligarMailchimp();
+  const r1 = await scheduleCard({ cardId: id24(1) }, NOW);
+  S.cards[0].name = "LIVE - 08/12";
+  S.cards[0].dueComplete = false;
+  await scheduleCard({ cardId: id24(1) }, NOW);
+  const plano = await buildPlan(NOW);
+  const fora = plano.mailchimp.orfas.filter((o) => o.titulo.endsWith(r1.videoId));
+  assert.equal(fora.length, 2);
+  assert.ok(fora.every((o) => o.motivo === "fora"));
+  await autoSchedule(NOW);
+  assert.ok(S.mc.campanhas.filter((c) => c.settings.title.endsWith(r1.videoId)).every((c) => c.status === "schedule"), "cron não mexe");
+  await cancelOrphanEmails(NOW, true); // botão do painel
+  assert.ok(S.mc.campanhas.filter((c) => c.settings.title.endsWith(r1.videoId)).every((c) => c.status === "save"));
 });

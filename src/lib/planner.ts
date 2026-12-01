@@ -1,6 +1,18 @@
 import "server-only";
 import { env } from "./env";
 import { allMarks, marker, markFor, parseCard, sameLive, titleLength } from "./parse";
+import {
+  type Campanha,
+  type ConfigEmails,
+  type EmailsDaLive,
+  agendarEmails,
+  campanhasDoPainel,
+  cancelarCampanhas,
+  configEmails,
+  estadoEmails,
+  lerTitulo,
+  mailchimpAtivo,
+} from "./mailchimp";
 import * as trello from "./trello";
 import * as yt from "./youtube";
 
@@ -20,6 +32,19 @@ export type LiveItem = {
   thumb: { name: string; url: string } | null;
   status: LiveStatus;
   videoId: string | null;
+  /** Emails do Mailchimp desta live (null = Mailchimp não configurado ou fora do ar). */
+  emails: EmailsDaLive | null;
+};
+
+export type EstadoMailchimp = {
+  ativo: boolean;
+  config: ConfigEmails | null;
+  erro: string | null;
+  /**
+   * Emails agendados que não são de nenhuma live do painel: "apagada" (o vídeo não existe mais: sairia com link
+   * morto) ou "fora" (a live existe, mas o card mudou de data ou saiu das listas).
+   */
+  orfas: { id: string; titulo: string; motivo: "apagada" | "fora" }[];
 };
 
 const MIN_LEAD_MS = 10 * 60_000;
@@ -37,7 +62,17 @@ function classify(p: { startIso: string | null; problems: string[] }, videoId: s
   return "pendente";
 }
 
-export async function buildPlan(now = new Date()): Promise<{ items: LiveItem[]; channel: string | null; ytError: string | null }> {
+type Plano = { items: LiveItem[]; channel: string | null; ytError: string | null; mailchimp: EstadoMailchimp };
+
+export async function buildPlan(now = new Date()): Promise<Plano> {
+  return (await planoCompleto(now)).plano;
+}
+
+async function planoCompleto(now: Date): Promise<{ plano: Plano; orfas: (Campanha & { motivo: "apagada" | "fora" })[] }> {
+  // Mailchimp em paralelo com Trello/YouTube; config e campanhas independentes (uma falha não apaga a outra).
+  const ativo = mailchimpAtivo();
+  const mcPromessas = ativo ? Promise.allSettled([configEmails(), campanhasDoPainel(now)]) : null;
+
   const cards = await trello.liveCards();
   let ups: yt.Upcoming[] = [];
   let channel: string | null = null;
@@ -68,6 +103,16 @@ export async function buildPlan(now = new Date()): Promise<{ items: LiveItem[]; 
     }
   }
 
+  const mailchimp: EstadoMailchimp = { ativo, config: null, erro: null, orfas: [] };
+  let campanhas: Campanha[] | null = null;
+  if (mcPromessas) {
+    const [cfg, camp] = await mcPromessas;
+    if (cfg.status === "fulfilled") mailchimp.config = cfg.value;
+    else mailchimp.erro = `Não consegui ler a lista escolhida: ${(cfg.reason as Error).message}`;
+    if (camp.status === "fulfilled") campanhas = camp.value;
+    else mailchimp.erro = (camp.reason as Error).message;
+  }
+
   const items: LiveItem[] = rows.map(({ list, card, p, mark }) => {
     const img = trello.latestImage(card);
     let videoId: string | null = null;
@@ -92,10 +137,28 @@ export async function buildPlan(now = new Date()): Promise<{ items: LiveItem[]; 
       thumb: img ? { name: img.name, url: img.url } : null,
       status,
       videoId,
+      emails: campanhas && p.dateKey && videoId ? estadoEmails(campanhas, { dateKey: p.dateKey, videoId }, mailchimp.config, now) : null,
     };
   });
   items.sort((a, b) => (a.startIso ?? "9").localeCompare(b.startIso ?? "9"));
-  return { items, channel, ytError };
+
+  // Emails órfãos: agendados para um vídeo que não está em nenhuma live do painel.
+  let orfas: (Campanha & { motivo: "apagada" | "fora" })[] = [];
+  if (campanhas && !ytError) {
+    const suspeitas = campanhas.filter((c) => {
+      const t = lerTitulo(c.settings.title);
+      return c.status === "schedule" && t && !items.some((i) => i.videoId === t.videoId);
+    });
+    const vids = [...new Set(suspeitas.map((c) => lerTitulo(c.settings.title)!.videoId))];
+    try {
+      const vivos = vids.length ? await yt.existingBroadcasts(vids) : new Set<string>();
+      orfas = suspeitas.map((c) => ({ ...c, motivo: vivos.has(lerTitulo(c.settings.title)!.videoId) ? ("fora" as const) : ("apagada" as const) }));
+    } catch (e) {
+      mailchimp.erro ??= `Não consegui conferir as lives dos emails agendados: ${(e as Error).message}`;
+    }
+    mailchimp.orfas = orfas.map((c) => ({ id: c.id, titulo: c.settings.title, motivo: c.motivo }));
+  }
+  return { plano: { items, channel, ytError, mailchimp }, orfas };
 }
 
 export type ScheduleInput = {
@@ -191,11 +254,12 @@ export async function scheduleCard(input: ScheduleInput, now = new Date()): Prom
     }
 
     // Thumb: a enviada no painel ou a imagem anexada ao card (live já existente só recebe se você enviar).
+    let thumbUrl: string | null = null;
     try {
       let bytes = input.thumb?.bytes ?? null;
       const att = trello.latestImage(card);
       if (!bytes && att && !adopted) bytes = (await trello.downloadAttachment(att)).bytes;
-      if (bytes) await yt.setThumbnail(videoId, bytes);
+      if (bytes) thumbUrl = await yt.setThumbnail(videoId, bytes);
     } catch (e) {
       problems.push((e as Error).message);
     }
@@ -207,10 +271,67 @@ export async function scheduleCard(input: ScheduleInput, now = new Date()): Prom
         problems.push(`Trello (concluir card): ${(e as Error).message}`);
       }
     }
+
+    // Emails do Mailchimp (07h15 e 11h15), com a thumb da live. Falha aqui vira aviso, não desfaz a live.
+    problems.push(...(await agendarEmails({ tema: title, dateKey, videoId }, now, { thumbUrl, vivos: yt.existingBroadcasts })));
     return { videoId, adopted, problems, startIso };
   } finally {
     await release();
   }
+}
+
+/** Agenda (ou corrige) só os emails de uma live que já está agendada no YouTube. */
+export async function scheduleEmailsForCard(
+  cardId: string,
+  now = new Date(),
+  opcoes: { thumbUrl?: string | null; refazerConteudo?: boolean } = {},
+): Promise<{ videoId: string; problems: string[] }> {
+  if (!mailchimpAtivo()) throw new Error("Cadastre MAILCHIMP_API_KEY na Vercel para enviar os emails.");
+  const card = await trello.getCard(cardId);
+  if (card.idBoard !== (await trello.boardId())) throw new Error("Este card não é do quadro das lives.");
+  const p = parseCard(card, now);
+  if (!p.dateKey || !p.startIso || !p.title) throw new Error("O card precisa de data e título.");
+  const release = await acquireLock(card.id, p.dateKey);
+  try {
+    let videoId = pickMark(await trello.comments(card.id), p.dateKey);
+    if (videoId && !(await yt.broadcastExists(videoId))) videoId = null;
+    // Live criada à mão (sem o comentário do painel): acha pelo título e horário, como a lista faz.
+    const startIso = p.startIso;
+    videoId ??= (await yt.upcoming()).find((u) => sameLive(u, p.title, startIso))?.id ?? null;
+    if (!videoId) throw new Error("Crie a live antes de agendar os emails.");
+    return { videoId, problems: await agendarEmails({ tema: p.title, dateKey: p.dateKey, videoId }, now, { ...opcoes, vivos: yt.existingBroadcasts }) };
+  } finally {
+    await release();
+  }
+}
+
+/**
+ * Cancela os emails agendados que não são de nenhuma live do painel. O cron cancela só os de live apagada
+ * (`todos: false`); o botão do painel cancela também os de live que saiu do painel.
+ */
+export async function cancelOrphanEmails(now = new Date(), todos = true): Promise<{ canceladas: number; erros: string[] }> {
+  const { plano, orfas } = await planoCompleto(now);
+  const alvo = orfas.filter((o) => todos || o.motivo === "apagada");
+  const erros = await cancelarCampanhas(alvo);
+  // Se não deu para conferir (YouTube/Mailchimp fora), avisa em vez de dizer "0 cancelados".
+  if (plano.ytError) erros.push(`YouTube: ${plano.ytError}`);
+  if (plano.mailchimp.erro) erros.push(plano.mailchimp.erro);
+  return { canceladas: alvo.length - (erros.length - (plano.ytError ? 1 : 0) - (plano.mailchimp.erro ? 1 : 0)), erros };
+}
+
+/** Agenda/corrige os emails de todas as lives já criadas (ex.: depois de trocar a lista). */
+export async function scheduleMissingEmails(now = new Date()): Promise<string[]> {
+  const avisos: string[] = [];
+  for (const it of (await buildPlan(now)).items) {
+    if (it.status !== "agendada" || !it.emails?.falta) continue;
+    try {
+      const r = await scheduleEmailsForCard(it.cardId, now);
+      avisos.push(...r.problems.map((x) => `${it.cardName}: ${x}`));
+    } catch (e) {
+      avisos.push(`${it.cardName}: ${(e as Error).message}`);
+    }
+  }
+  return avisos;
 }
 
 /** Modo automático (cron): agenda o que está pronto nos próximos N dias. */
@@ -231,6 +352,18 @@ export async function autoSchedule(now = new Date()): Promise<{ done: string[]; 
     } catch (e) {
       errors.push(`${it.cardName}: ${(e as Error).message}`);
     }
+  }
+
+  // Emails que faltam em lives já criadas (lista escolhida depois, ou Mailchimp fora do ar na hora).
+  if (mailchimpAtivo()) {
+    const avisos = await scheduleMissingEmails(now).catch((e) => [`emails: ${(e as Error).message}`]);
+    errors.push(...avisos.map((x) => `emails: ${x}`));
+  }
+  // Emails de lives apagadas não podem sair com link morto (os de live que só saiu do painel ficam para você decidir).
+  if (mailchimpAtivo()) {
+    const r = await cancelOrphanEmails(now, false).catch((e) => ({ canceladas: 0, erros: [(e as Error).message] }));
+    if (r.canceladas) done.push(`${r.canceladas} email(s) de live apagada cancelado(s)`);
+    errors.push(...r.erros.map((x) => `emails órfãos: ${x}`));
   }
   return { done, skipped, errors };
 }

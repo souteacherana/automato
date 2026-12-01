@@ -34,7 +34,17 @@ async function fitThumb(file: File): Promise<Blob> {
 
 type RowState = { busy?: boolean; error?: string; note?: string; videoId?: string; thumb?: File | null; thumbUrl?: string };
 
-export function LivesBoard({ items, ytReady, fontes }: { items: LiveItem[]; ytReady: boolean; fontes: FontesCapa }) {
+export function LivesBoard({
+  items,
+  ytReady,
+  fontes,
+  emailsAtivos = false,
+}: {
+  items: LiveItem[];
+  ytReady: boolean;
+  fontes: FontesCapa;
+  emailsAtivos?: boolean;
+}) {
   const router = useRouter();
   const [rows, setRows] = useState<Record<string, RowState>>({});
   const [editando, setEditando] = useState<LiveItem | null>(null);
@@ -71,11 +81,12 @@ export function LivesBoard({ items, ytReady, fontes }: { items: LiveItem[]; ytRe
     try {
       const fd = new FormData();
       fd.set("videoId", videoId);
+      fd.set("cardId", it.cardId);
       fd.set("thumb", await fitThumb(file), file.name);
       const r = await fetch("/api/thumb", { method: "POST", body: fd });
       const j = await r.json();
       if (!r.ok) throw new Error(j.error ?? "Erro ao enviar a thumb");
-      patch(it.cardId, { note: "Thumb atualizada no YouTube." });
+      patch(it.cardId, { note: j.problems?.length ? `Thumb atualizada. Emails: ${j.problems.join("; ")}` : "Thumb atualizada no YouTube." });
     } catch (e) {
       patch(it.cardId, { error: (e as Error).message });
     } finally {
@@ -89,6 +100,22 @@ export function LivesBoard({ items, ytReady, fontes }: { items: LiveItem[]; ytRe
     const antiga = rows[it.cardId]?.thumbUrl;
     if (antiga) URL.revokeObjectURL(antiga);
     patch(it.cardId, { thumb: file, thumbUrl: URL.createObjectURL(file), note: "Thumb pronta: vai junto ao criar a live." });
+  }
+
+  /** Agenda (ou corrige) só os emails de uma live já criada. */
+  async function scheduleEmails(it: LiveItem) {
+    patch(it.cardId, { busy: true, error: undefined, note: undefined });
+    try {
+      const r = await fetch("/api/emails", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cardId: it.cardId }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? "Erro ao agendar os emails");
+      patch(it.cardId, { note: j.problems?.length ? `Emails: ${j.problems.join("; ")}` : "Emails agendados no Mailchimp." });
+      router.refresh();
+    } catch (e) {
+      patch(it.cardId, { error: (e as Error).message });
+    } finally {
+      patch(it.cardId, { busy: false });
+    }
   }
 
   const effective = (it: LiveItem) => (rows[it.cardId]?.videoId ? "agendada" : it.status);
@@ -160,6 +187,13 @@ export function LivesBoard({ items, ytReady, fontes }: { items: LiveItem[]; ytRe
                 {it.problems.some((p) => p.includes("apagada")) && status !== "revisar" && (
                   <p className="mt-2 text-[13px] text-amber-800">A live anterior foi apagada do YouTube; dá para criar de novo.</p>
                 )}
+                {emailsAtivos && status === "agendada" && it.emails && it.startIso && (
+                  <Emails
+                    emails={it.emails}
+                    disabled={st.busy || bulk}
+                    onAgendar={() => scheduleEmails(it)}
+                  />
+                )}
                 {st.error && <p className="mt-2 text-[13px] text-brand">{st.error}</p>}
                 {st.note && <p className="mt-2 text-[13px] text-emerald-800">{st.note}</p>}
               </div>
@@ -224,6 +258,31 @@ export function LivesBoard({ items, ytReady, fontes }: { items: LiveItem[]; ytRe
         />
       )}
     </section>
+  );
+}
+
+/** "Emails · 07h15 agendado · 11h15 —" e, se faltar algum que ainda dá tempo, o botão para agendar. */
+function Emails(props: { emails: NonNullable<LiveItem["emails"]>; disabled: boolean; onAgendar: () => void }) {
+  const rotulo = { agendado: "agendado", enviado: "enviado", desatualizado: "com link ou lista antiga", rascunho: "não agendado", nenhum: "—" } as const;
+  const hora = { 1: "07h15", 2: "11h15" } as const;
+  return (
+    <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-muted">
+      <span>
+        Emails ·{" "}
+        {([1, 2] as const).map((n, i) => (
+          <span key={n}>
+            {i > 0 && " · "}
+            {hora[n]}{" "}
+            <span className={props.emails[n] === "agendado" || props.emails[n] === "enviado" ? "text-emerald-800" : props.emails[n] === "desatualizado" ? "text-brand" : ""}>{rotulo[props.emails[n]]}</span>
+          </span>
+        ))}
+      </span>
+      {props.emails.falta && (
+        <button onClick={props.onAgendar} disabled={props.disabled} className="font-medium text-navy underline-offset-4 hover:underline disabled:text-muted">
+          {props.emails[1] === "desatualizado" || props.emails[2] === "desatualizado" ? "Corrigir emails" : "Agendar emails"}
+        </button>
+      )}
+    </p>
   );
 }
 

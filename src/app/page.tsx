@@ -1,5 +1,6 @@
 import { missingEnv } from "@/lib/env";
 import { buildPlan } from "@/lib/planner";
+import { EmailsConfig } from "./emails-config";
 import { LivesBoard } from "./lives-board";
 import { Cinzel, Forum } from "next/font/google";
 
@@ -16,7 +17,8 @@ export default async function Home() {
     return (
       <Shell channel="Ana Paula de Araújo">
         <Notice title="Modo demonstração">Dados de exemplo. Nada é enviado ao YouTube.</Notice>
-        <LivesBoard fontes={fontes} items={demoItems()} ytReady={false} />
+        <EmailsConfig ativo config={{ listId: "demo", listName: "Teacher Ana (demo)" }} erro={null} fixo orfas={[]} />
+        <LivesBoard fontes={fontes} items={demoItems()} ytReady={false} emailsAtivos />
       </Shell>
     );
   }
@@ -52,6 +54,15 @@ export default async function Home() {
         </Notice>
       )}
       {plan && (
+        <EmailsConfig
+          ativo={plan.mailchimp.ativo}
+          config={plan.mailchimp.config}
+          erro={plan.mailchimp.erro}
+          fixo={!!process.env.MAILCHIMP_LIST_ID}
+          orfas={plan.mailchimp.orfas}
+        />
+      )}
+      {plan && (
         // key: se um card mudar no Trello (data/título), o painel recomeça com os dados novos.
         // O status fica fora: criar uma live não pode apagar as thumbs prontas das outras.
         <LivesBoard
@@ -59,6 +70,7 @@ export default async function Home() {
           items={plan.items}
           ytReady={!plan.ytError}
           fontes={fontes}
+          emailsAtivos={plan.mailchimp.ativo && !!plan.mailchimp.config}
         />
       )}
     </Shell>

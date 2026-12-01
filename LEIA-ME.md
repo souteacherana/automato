@@ -89,8 +89,20 @@ ficam num índice que só se acha com o token. O painel busca as fotos no servid
 os endereços reais nunca aparecem no navegador. (Para um Blob privado de verdade, é preciso criar outro Blob
 escolhendo **Private**: o tipo não muda depois de criado, e o código teria de voltar a usar `access: "private"`.)
 
+### 5. Emails das lives (Mailchimp)
+Cada live criada no painel (no clique ou no modo automático) agenda também 2 emails no Mailchimp, com o tema do card,
+a thumb e o link da live: **07h15** ("🔴 LIVE HOJE 🔴 - tema - dd/mm") e **11h15** ("🔴 ESTAMOS AO VIVO 🔴 - …").
+1. No Mailchimp: **Profile ➜ Extras ➜ API keys ➜ Create A Key**. Cadastre como `MAILCHIMP_API_KEY` na Vercel e faça **Redeploy**.
+   A chave fica só na Vercel; o navegador nunca a vê.
+2. No painel, na faixa **Emails**, clique **Escolher lista** e escolha o público (e, se quiser, um segmento ou tag).
+3. Lives que já estavam agendadas mostram "Emails · 07h15 — · 11h15 —" e o botão **Agendar emails**.
+
+Se a live for criada depois das 07h15 do dia, só o email das 11h15 é agendado (o painel avisa). Se o Mailchimp recusar,
+a live continua criada e o aviso aparece na linha; **Agendar emails** tenta de novo, sem duplicar. O nome interno da
+campanha ("Live 2026-12-02 · E1 · …") é o que o painel usa para saber o que já agendou: não renomeie essas campanhas.
+
 ### Modo automático (opcional)
-Com `AUTO_SCHEDULE=true` e `CRON_SECRET` definidos, a Vercel roda todo dia às 09h (Brasília) e agenda sozinha
+Com `AUTO_SCHEDULE=true` e `CRON_SECRET` definidos, a Vercel roda todo dia às 06h de Campo Grande (07h Brasília, antes do email das 07h15) e agenda sozinha
 as lives prontas dos próximos 7 dias (`AUTO_DAYS_AHEAD`). Cards fora do padrão ficam para você revisar no painel.
 
 ## Rodar no computador

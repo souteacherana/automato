@@ -163,7 +163,8 @@ export async function finishBroadcast(id: string, p: { title: string; descriptio
   return problems;
 }
 
-export async function setThumbnail(videoId: string, bytes: ArrayBuffer): Promise<void> {
+/** Envia a thumb e devolve o endereço público dela (a maior que o YouTube informar), ou null. */
+export async function setThumbnail(videoId: string, bytes: ArrayBuffer): Promise<string | null> {
   const type = imageKind(bytes);
   if (!type) throw new Error("a thumbnail precisa ser PNG ou JPG");
   if (bytes.byteLength > 2 * 1024 * 1024) throw new Error("thumbnail maior que 2 MB");
@@ -183,6 +184,12 @@ export async function setThumbnail(videoId: string, bytes: ArrayBuffer): Promise
       msg = JSON.parse(t).error?.message ?? msg;
     } catch {}
     throw new Error(`thumbnail: ${msg}`);
+  }
+  try {
+    const t = (await r.json())?.items?.[0] ?? {};
+    return (t.maxres ?? t.standard ?? t.high)?.url ?? null;
+  } catch {
+    return null;
   }
 }
 
