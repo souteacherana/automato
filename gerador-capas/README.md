@@ -4,8 +4,14 @@ Gerador de capas (thumbnails 1280x720) para o YouTube, em Next.js e React.
 Digite o título: o app quebra o texto, escolhe a foto, enquadra e monta a capa.
 
 ## Abrir
-Dê dois cliques em `Abrir AUTOMATO.bat` e use http://localhost:3210.
+Precisa do Node.js 22.18 ou mais novo (https://nodejs.org).
+Dê dois cliques em `Abrir AUTOMATO.bat` (na primeira vez ele instala as dependências) e use http://localhost:3210.
 Para fechar, feche a janela preta.
+
+## Fotos da Ana
+As fotos **não ficam no git** (só as tags, em `fotos/fotos.json`): num clone novo a biblioteca começa vazia.
+Copie para `fotos/` os arquivos listados em `fotos/fotos.json` (os mesmos nomes, ex.: `DSC00005.jpg`),
+a partir da pasta de fotos da Ana no Drive. Fotos fora da lista aparecem na galeria, mas sem tags.
 
 ## Como a foto é escolhida
 Pelas tags em `fotos/fotos.json`, sem IA e sem custo:
@@ -19,7 +25,8 @@ Pelas tags em `fotos/fotos.json`, sem IA e sem custo:
 O app não analisa o conteúdo das imagens: ele usa só as tags.
 
 ## Fotos novas
-Precisam de tags para entrar na escolha automática. Coloque em `fotos/` e peça ao Claude para marcar.
+Precisam de tags para entrar na escolha automática. Envie pelo botão "Adicionar fotos" (ou coloque em `fotos/`) e peça ao Claude para marcar.
+Só entram JPG, PNG ou WEBP de verdade: foto do iPhone em HEIC precisa ser convertida para JPG antes.
 `fotos-conferir/` tem as fotos duvidosas, que o app não usa.
 
 ## IA paga (opcional)

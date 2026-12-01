@@ -185,10 +185,15 @@ export function desenharCapa(ctx: CanvasRenderingContext2D, o: OpcoesCapa) {
     ctx.save();
     ctx.font = `400 24px ${o.fonteArroba}`;
     ctx.letterSpacing = "1.4px";
+    // Assinatura longa encolhe para caber na caixa (com margem dos cantos arredondados).
+    const assinatura = o.arroba.toLocaleUpperCase("pt-BR");
+    const largura = ctx.measureText(assinatura).width;
+    const maxima = CAIXA.w - 2 * CAIXA.r;
+    if (largura > maxima) ctx.font = `400 ${Math.max(12, (24 * maxima) / largura)}px ${o.fonteArroba}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "rgba(248,239,216,0.75)";
-    ctx.fillText(o.arroba.toLocaleUpperCase("pt-BR"), CENTRO, 555);
+    ctx.fillText(assinatura, CENTRO, 555, maxima);
     ctx.restore();
   }
 

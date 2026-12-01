@@ -35,7 +35,7 @@ export default function Gerador({ fonteTitulo, fonteArroba }: { fonteTitulo: str
   const [fotos, setFotos] = useState<Foto[]>([]);
   const [capa, setCapa] = useState<Sugestao | null>(null);
   const [texto, setTexto] = useState("");
-  const [imagem, setImagem] = useState<HTMLImageElement | null>(null);
+  const [imagem, setImagem] = useState<{ nome: string; img: HTMLImageElement | null } | null>(null);
   const [ajuste, setAjuste] = useState(SEM_AJUSTE);
   const [variacao, setVariacao] = useState(0);
   const [ocupado, setOcupado] = useState(false);
@@ -52,32 +52,41 @@ export default function Gerador({ fonteTitulo, fonteArroba }: { fonteTitulo: str
   }, [carregarFotos]);
 
   useEffect(() => {
-    setImagem(null);
     if (!capa?.foto) return;
     let ativo = true;
+    const nome = capa.foto;
     const img = new Image();
-    img.onload = () => ativo && setImagem(img);
-    img.onerror = () => ativo && setMensagem("Não consegui abrir essa foto.");
-    img.src = urlFoto(capa.foto);
+    img.onload = () => ativo && setImagem({ nome, img });
+    img.onerror = () => {
+      if (!ativo) return;
+      // Marca a falha para a prévia seguir (sem foto) acompanhando o texto e os ajustes.
+      setImagem({ nome, img: null });
+      setMensagem("Não consegui abrir essa foto. Escolha outra na biblioteca.");
+    };
+    img.src = urlFoto(nome);
     return () => {
       ativo = false;
     };
   }, [capa?.foto]);
 
   const dados = fotos.find((f) => f.arquivo === capa?.foto);
+  // Foto marcada no fotos.json: vale a tag. Foto sem tag: vale o rosto que a IA apontou (se houver).
+  const marcada = Boolean(dados && dados.tons.length > 0);
+  // Enquanto a foto nova carrega, a prévia continua com a anterior (sem piscar com o enquadramento errado).
+  const fotoPronta = capa?.foto ? (imagem?.nome === capa.foto ? imagem.img : undefined) : null;
 
   useEffect(() => {
     const ctx = canvas.current?.getContext("2d");
-    if (!ctx) return;
+    if (!ctx || fotoPronta === undefined) return;
     let ativo = true;
     const pintar = () =>
       ativo &&
       desenharCapa(ctx, {
         linhas: capa?.linhas ?? [],
         destaque: capa?.destaque ?? 0,
-        foto: imagem,
-        focoX: dados?.focoX ?? capa?.focoX ?? 0.5,
-        focoY: dados?.focoY ?? capa?.focoY ?? 0.28,
+        foto: fotoPronta,
+        focoX: (marcada ? dados?.focoX : capa?.focoX) ?? dados?.focoX ?? 0.5,
+        focoY: (marcada ? dados?.focoY : capa?.focoY) ?? dados?.focoY ?? 0.28,
         rostoAltura: dados?.rostoAltura,
         ...ajuste,
         arroba,
@@ -94,7 +103,7 @@ export default function Gerador({ fonteTitulo, fonteArroba }: { fonteTitulo: str
     return () => {
       ativo = false;
     };
-  }, [capa, dados, imagem, ajuste, arroba, fonteTitulo, fonteArroba]);
+  }, [capa, dados, marcada, fotoPronta, ajuste, arroba, fonteTitulo, fonteArroba]);
 
   async function gerar(novaVariacao: number) {
     setOcupado(true);
@@ -122,7 +131,14 @@ export default function Gerador({ fonteTitulo, fonteArroba }: { fonteTitulo: str
   function editarTexto(valor: string) {
     setTexto(valor);
     const linhas = valor.split("\n").map((l) => l.trim().toLocaleUpperCase("pt-BR")).filter(Boolean);
-    setCapa((c) => c && { ...c, linhas, destaque: Math.min(c.destaque, Math.max(0, linhas.length - 1)) });
+    setCapa((c) => {
+      if (!c) return c;
+      // O vermelho acompanha a linha que já estava em vermelho, mesmo se linhas entram ou saem acima dela.
+      const antes = c.linhas[c.destaque];
+      const mesma = antes ? linhas.indexOf(antes) : -1;
+      const destaque = mesma >= 0 ? mesma : Math.min(c.destaque, Math.max(0, linhas.length - 1));
+      return { ...c, linhas, destaque };
+    });
   }
 
   function trocarFoto(f: Foto) {
@@ -149,7 +165,7 @@ export default function Gerador({ fonteTitulo, fonteArroba }: { fonteTitulo: str
         if (!blob) return setMensagem("Não consegui exportar a imagem.");
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        const nome = titulo.normalize("NFD").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase();
+        const nome = titulo.normalize("NFD").replace(/\p{M}/gu, "").replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "").toLowerCase();
         a.download = `capa-${nome.slice(0, 50) || "youtube"}.${tipo === "image/png" ? "png" : "jpg"}`;
         a.click();
         if (capa?.foto) guardarRecente(capa.foto);
@@ -165,7 +181,7 @@ export default function Gerador({ fonteTitulo, fonteArroba }: { fonteTitulo: str
     );
   }
 
-  const pronta = Boolean(capa?.linhas.length && (!capa.foto || imagem));
+  const pronta = Boolean(capa?.linhas.length && (!capa.foto || (imagem?.nome === capa.foto && imagem.img)));
 
   return (
     <main>
@@ -196,8 +212,8 @@ export default function Gerador({ fonteTitulo, fonteArroba }: { fonteTitulo: str
       {capa && (
         <>
           <div className="acoes">
-            <button onClick={() => baixar("image/jpeg")} disabled={!pronta}>Baixar JPG</button>
-            <button onClick={() => baixar("image/png")} disabled={!pronta}>Baixar PNG</button>
+            <button onClick={() => baixar("image/jpeg")} disabled={!pronta || ocupado}>Baixar JPG</button>
+            <button onClick={() => baixar("image/png")} disabled={!pronta || ocupado}>Baixar PNG</button>
             <button className="secundario" onClick={() => gerar(variacao + 1)} disabled={ocupado || !titulo.trim()}>
               Outra sugestão
             </button>
@@ -207,11 +223,11 @@ export default function Gerador({ fonteTitulo, fonteArroba }: { fonteTitulo: str
           <section className="ajustes">
             <label>
               Linhas do título (uma por linha)
-              <textarea rows={Math.max(4, capa.linhas.length)} value={texto} onChange={(e) => editarTexto(e.target.value)} />
+              <textarea rows={Math.max(4, capa.linhas.length)} value={texto} disabled={ocupado} onChange={(e) => editarTexto(e.target.value)} />
             </label>
             <label>
               Linha em vermelho
-              <select value={capa.destaque} onChange={(e) => setCapa({ ...capa, destaque: Number(e.target.value) })}>
+              <select value={capa.destaque} disabled={ocupado} onChange={(e) => { const d = Number(e.target.value); setCapa((c) => c && { ...c, destaque: d }); }}>
                 {capa.linhas.map((l, i) => (
                   <option key={i} value={i}>{l}</option>
                 ))}
@@ -235,6 +251,7 @@ export default function Gerador({ fonteTitulo, fonteArroba }: { fonteTitulo: str
                     max={max}
                     step={passo}
                     value={ajuste[chave]}
+                    disabled={ocupado}
                     onChange={(e) => setAjuste({ ...ajuste, [chave]: Number(e.target.value) })}
                   />
                 </label>
@@ -264,7 +281,7 @@ export default function Gerador({ fonteTitulo, fonteArroba }: { fonteTitulo: str
               key={f.arquivo}
               className={capa?.foto === f.arquivo ? "foto ativa" : "foto"}
               onClick={() => trocarFoto(f)}
-              disabled={!capa}
+              disabled={!capa || ocupado}
               title={f.arquivo}
             >
               <img src={`${urlFoto(f.arquivo)}?mini`} alt={f.arquivo} loading="lazy" />

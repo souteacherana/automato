@@ -25,20 +25,32 @@ Escolha a foto cuja expressão e gesto combinem com o tom do título, com a apre
 
 export async function sugerirComIA(titulo: string, fotos: Foto[], evitar?: string): Promise<Sugestao> {
   const outras = fotos.filter((f) => f.arquivo !== evitar);
-  const candidatas = (outras.length ? outras : fotos).slice(0, MAX_FOTOS);
+  // Só fotos marcadas (a IA escolhe entre as boas); sem nenhuma marcada, usa o que houver.
+  const marcadas = (outras.length ? outras : fotos).filter((f) => f.tons.length > 0);
+  const base = marcadas.length ? marcadas : outras.length ? outras : fotos;
 
   const conteudo: Anthropic.Beta.BetaContentBlockParam[] = [];
-  for (const f of candidatas) {
-    const miniatura = await sharp(path.join(PASTA_FOTOS, f.arquivo))
-      .rotate()
-      .resize(768, 768, { fit: "inside", withoutEnlargement: true })
-      .jpeg({ quality: 75 })
-      .toBuffer();
+  const candidatas: Foto[] = [];
+  for (const f of base) {
+    if (candidatas.length >= MAX_FOTOS) break;
+    let miniatura: Buffer;
+    try {
+      miniatura = await sharp(path.join(PASTA_FOTOS, f.arquivo))
+        .rotate()
+        .resize(768, 768, { fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: 75 })
+        .toBuffer();
+    } catch (erro) {
+      console.error(`Foto ilegível ignorada (${f.arquivo}):`, erro);
+      continue; // uma foto corrompida não derruba a sugestão inteira
+    }
+    candidatas.push(f);
     conteudo.push(
       { type: "text", text: `Foto: ${f.arquivo}` },
       { type: "image", source: { type: "base64", media_type: "image/jpeg", data: miniatura.toString("base64") } },
     );
   }
+  if (candidatas.length === 0) throw new Error("nenhuma foto legível na biblioteca");
   conteudo.push({ type: "text", text: `Título do vídeo: ${titulo}` });
 
   const client = new Anthropic();
@@ -56,14 +68,17 @@ export async function sugerirComIA(titulo: string, fotos: Foto[], evitar?: strin
   if (resposta.stop_reason !== "end_turn" || !r) {
     throw new Error(`resposta incompleta (${resposta.stop_reason})`);
   }
-  if (!mesmoTexto(titulo, r.linhas)) throw new Error("a IA alterou o texto do título");
-  if (r.destaque < 0 || r.destaque >= r.linhas.length) throw new Error("destaque inválido");
+  // Linhas vazias ocupariam espaço na caixa (e o vermelho podia cair numa delas).
+  const linhas = r.linhas.map((l) => l.trim().toLocaleUpperCase("pt-BR"));
+  const cheias = linhas.filter(Boolean);
+  if (!mesmoTexto(titulo, cheias)) throw new Error("a IA alterou o texto do título");
+  if (r.destaque < 0 || r.destaque >= linhas.length || !linhas[r.destaque]) throw new Error("destaque inválido");
   if (!candidatas.some((f) => f.arquivo === r.foto)) throw new Error("foto inexistente");
 
   const foco = (v: number) => Math.min(1, Math.max(0, v));
   return {
-    linhas: r.linhas.map((l) => l.toLocaleUpperCase("pt-BR")),
-    destaque: r.destaque,
+    linhas: cheias,
+    destaque: linhas.slice(0, r.destaque).filter(Boolean).length,
     foto: r.foto,
     focoX: foco(r.focoX),
     focoY: foco(r.focoY),

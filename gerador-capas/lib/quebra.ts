@@ -7,15 +7,23 @@ const LIGACOES = new Set(
 
 const limpa = (p: string) => p.replace(/[^\p{L}\p{N}]/gu, "");
 
+/** Palavra que fecha frase ou oração: o destaque nunca passa dela. */
+const FECHA = /[.!?:,;—–-]$/;
+/** "5", "10K", "R$", "3X": não ficam sozinhos longe da palavra que contam. */
+const NUMERO = /^(R\$|US\$|\d+(?:[.,]\d+)*%?[KX]?)$/;
+
 /** Escolhe o trecho [inicio, fim) que vai em vermelho. */
 function acharDestaque(palavras: string[]): [number, number] {
   const p = palavras.map(limpa);
 
   // "NÃO DEVE", "NUNCA FAÇA", "PARE DE FAZER", "SEM GASTAR"
-  const i = p.findIndex((w) => ["NÃO", "NUNCA", "PARE", "SEM", "JAMAIS"].includes(w));
-  if (i >= 0 && i + 1 < p.length && !/[.!?:]$/.test(palavras[i])) {
+  // (a primeira ocorrência que não termina a frase: "NÃO, ..." passa para a próxima)
+  const i = p.findIndex(
+    (w, k) => ["NÃO", "NUNCA", "PARE", "SEM", "JAMAIS"].includes(w) && k + 1 < p.length && !FECHA.test(palavras[k]) && p[k + 1] !== "",
+  );
+  if (i >= 0) {
     let fim = i + 2;
-    while (fim < p.length && LIGACOES.has(p[fim - 1])) fim++;
+    while (fim < p.length && LIGACOES.has(p[fim - 1]) && !FECHA.test(palavras[fim - 1])) fim++;
     return [i, fim];
   }
 
@@ -23,12 +31,14 @@ function acharDestaque(palavras: string[]): [number, number] {
   const ultima = p.length - 1;
   if (palavras[ultima].endsWith("?") && p[ultima].length >= 6) return [ultima, ultima + 1];
 
-  // Senão, a palavra mais longa.
+  // Senão, a palavra mais longa (com o número que a acompanha: "5 PASSOS", "R$ 500").
   let maior = 0;
   p.forEach((w, k) => {
     if (w.length > p[maior].length) maior = k;
   });
-  return [maior, maior + 1];
+  let ini = maior;
+  while (ini > 0 && NUMERO.test(palavras[ini - 1]) && !FECHA.test(palavras[ini - 1]) && maior - ini < 2) ini--;
+  return [ini, maior + 1];
 }
 
 /** Divide palavras em linhas equilibradas (programação dinâmica). */
@@ -44,7 +54,7 @@ function equilibrar(palavras: string[], alvo = 13, maximo = 18): string[] {
       const linha = palavras.slice(i, j).join(" ");
       if (linha.length > maximo && j > i + 1) break;
       let c = (linha.length - alvo) ** 2 + 20;
-      if (j < n && LIGACOES.has(limpa(palavras[j - 1]))) c += 60;
+      if (j < n && (LIGACOES.has(limpa(palavras[j - 1])) || NUMERO.test(palavras[j - 1]))) c += 60;
       if (c + custo[j] < custo[i]) {
         custo[i] = c + custo[j];
         corte[i] = j;

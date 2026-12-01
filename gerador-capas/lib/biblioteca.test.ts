@@ -47,3 +47,15 @@ test("nenhum enquadramento deixa buraco na foto", () => {
     }
   }
 });
+
+test("placa não aparece em 'desmarcou', 'premium' ou 'premissa'", () => {
+  for (const t of ["Aluno desmarcou a aula: o que fazer", "Plano premium para alunos avançados", "A premissa errada sobre preço"]) {
+    assert.notEqual(escolherFoto(t, fotos)?.gesto, "placa", t);
+  }
+});
+
+test("premiação no plural ou como verbo ainda usa a placa", () => {
+  for (const t of ["Premiações da escola em 2026", "Premiamos nossos alunos", "Reconhecida pelo MEC"]) {
+    assert.equal(escolherFoto(t, fotos)?.gesto, "placa", t);
+  }
+});

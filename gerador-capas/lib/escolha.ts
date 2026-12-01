@@ -1,21 +1,40 @@
 import type { Foto, Tom } from "./tipos.ts";
 
+/**
+ * Cada pista precisa casar no INÍCIO de uma palavra: sem isso "através" virava "trav",
+ * "prepare" virava "pare" e "desmarcou" virava "marco". Use FIM para exigir a palavra inteira.
+ */
+const FIM = "(?![\\p{L}\\p{N}])";
+const pistas = (...alternativas: string[]) =>
+  new RegExp(`(?<![\\p{L}\\p{N}])(?:${alternativas.join("|")})`, "iu");
+
 const PISTAS: Record<Exclude<Tom, "explicativo">, RegExp> = {
-  alerta:
-    /ca[ií](u|r|ram|ndo)?(?![a-zà-ú])|queda|erro|n[ãa]o(?![a-zà-ú])|nunca|pare(?![a-zà-ú])|crise|medo|perd|problema|risco|cuidado|dif[ií]cil|fracass|sumi|cancel|desist|trav/i,
-  positivo: /cresc|vend[ae]r? mais|sucesso|conquist|lot[ae]|dobr|ganh|resultado|comemor|melhor|lucr|fatur|vit[óo]ria/i,
+  alerta: pistas(
+    `ca[ií](u|r|ram|ndo)?${FIM}`, "queda", "despenc", "afund", "err[aoe]", `n[ãa]o${FIM}`, "nunca", "jamais",
+    `parem?${FIM}`, "crise", "medo", "perd", "preju[ií]z", "problema", "risco", "cuidado", "dif[ií]cil", "fracass",
+    `sum(i|iu|iram|ir|indo|i[çc]o)${FIM}`, "cancel", "desist", `trav(o|ou|a|as|am|ar|aram|ando|ad[ao]s?)${FIM}`, "evas", "evit",
+    "vazi", "ningu[ée]m", `pior(es)?${FIM}`, "armadilh", "inadimpl", `em baixa${FIM}`, "baixou", "baixaram",
+  ),
+  // "faturamento" e "resultado" sozinhos são neutros: só a palavra de alta dá o tom positivo.
+  positivo: pistas(
+    "cresc", "aument", "vend[ae]r? mais", "sucesso", "conquist", `lot(a|am|ar|aram|ou|ad[ao]s?|ando|e|em)${FIM}`, "dobr",
+    "triplic", "ganh", "comemor", "melhor", "lucr", "recorde", "vit[óo]ria",
+  ),
 };
 
 /** Palavras do título que pedem um gesto específico na foto. */
 const GESTOS: [RegExp, string[]][] = [
-  [/como|passo|aula|ensin|aprend|guia|estrat[ée]gia|m[ée]todo/i, ["explicando", "apontando"]],
+  [pistas(`como${FIM}`, "passo", "aula", "ensin", "aprend", "guia", "estrat[ée]gi", "m[ée]todo"), ["explicando", "apontando"]],
   [/\?/, ["explicando", "maos-juntas"]],
-  [/aten[çc][ãa]o|agora|este|essa?(?![a-zà-ú])|aqui/i, ["apontando", "braco-erguido"]],
-  [/comemor|conquist|vit[óo]ria|sucesso|dobr|lot[ae]/i, ["comemorando", "braco-erguido"]],
+  [pistas("aten[çc][ãa]o", `agora${FIM}`, `(est|ess)[ea]s?${FIM}`, `isso${FIM}`, `aqui${FIM}`), ["apontando", "braco-erguido"]],
+  [pistas("comemor", "conquist", "vit[óo]ria", "sucesso", "dobr", `lot(a|am|ar|aram|ou|ad[ao]s?|ando|e|em)${FIM}`), ["comemorando", "braco-erguido"]],
 ];
 
 /** Fotos com placa só fazem sentido em temas de premiação. */
-const PREMIACAO = /pr[êe]mi|placa|trof[ée]u|10 ?k|marco|reconhec|homenag/i;
+const PREMIACAO = pistas(
+  `pr[êe]mi(o|os|a|as|am|amos|ar|ad[ao]s?|a[çc](ão|ões|ao|oes)|ou)${FIM}`, `placas?${FIM}`, "trof[ée]u", `10 ?k${FIM}`, `marcos?${FIM}`,
+  `reconhec(id[ao]s?|imento)${FIM}`, "homenag",
+);
 
 export function tomDoTitulo(titulo: string): Tom {
   if (PISTAS.alerta.test(titulo)) return "alerta";
@@ -54,20 +73,24 @@ export function pontuar(titulo: string, foto: Foto, recentes: Foto[] = []): numb
 /** Fotos da melhor para a pior; fotos parecidas vão para o fim da fila. */
 export function ordenarFotos(titulo: string, fotos: Foto[], recentes: string[] = []): Foto[] {
   const usadas = recentes.map((nome) => fotos.find((f) => f.arquivo === nome)).filter((f): f is Foto => Boolean(f));
-  const ordem = fotos
-    .map((f) => ({ f, p: pontuar(titulo, f, usadas) }))
-    .sort((a, b) => b.p - a.p)
-    .map((x) => x.f);
+  const ordem = fotos.map((f) => ({ f, p: pontuar(titulo, f, usadas) })).sort((a, b) => b.p - a.p);
 
   const grupos = new Set<string>();
   const primeiras: Foto[] = [];
   const parecidas: Foto[] = [];
-  for (const f of ordem) {
+  // Foto sem tags ou com placa fora de premiação (pontos negativos) só depois de todas as boas,
+  // senão o "Outra sugestão" a traz antes das parecidas bem marcadas.
+  const ultimas: Foto[] = [];
+  for (const { f, p } of ordem) {
+    if (p < 0) {
+      ultimas.push(f);
+      continue;
+    }
     const grupo = f.grupo ?? f.arquivo;
     (grupos.has(grupo) ? parecidas : primeiras).push(f);
     grupos.add(grupo);
   }
-  return [...primeiras, ...parecidas];
+  return [...primeiras, ...parecidas, ...ultimas];
 }
 
 /** "variacao" passa para a próxima candidata. */
