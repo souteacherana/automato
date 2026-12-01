@@ -46,8 +46,45 @@ export async function GET(request: Request) {
   const ch = await fetch("https://www.googleapis.com/youtube/v3/channels?part=id,snippet&mine=true", auth).then((r) => r.json());
   const channel = ch.items?.[0];
   if (!channel) return page(`<h1>Essa conta não tem canal</h1><p>Escolha a conta/canal das lives. <a href="/api/oauth/start">Tentar de novo</a></p>`);
-  const st = await fetch("https://www.googleapis.com/youtube/v3/liveStreams?part=id,snippet,status&mine=true&maxResults=50", auth).then((r) => r.json());
-  const streams: { id: string; snippet: { title: string }; status: { streamStatus: string } }[] = st.items ?? [];
+  type Stream = { id: string; snippet: { title: string }; status: { streamStatus: string }; cdn?: { ingestionInfo?: { streamName?: string } } };
+  const streams: Stream[] = [];
+  let pageToken = "";
+  do {
+    const st = await fetch(
+      `https://www.googleapis.com/youtube/v3/liveStreams?part=id,snippet,status,cdn&mine=true&maxResults=50${pageToken ? `&pageToken=${pageToken}` : ""}`,
+      auth,
+    ).then((r) => r.json());
+    streams.push(...(st.items ?? []));
+    pageToken = st.nextPageToken ?? "";
+  } while (pageToken && streams.length < 200);
+
+  // Qual chave foi usada nas lives recentes do canal (a mais usada é a do OBS/StreamYard).
+  const usage = new Map<string, { count: number; last: string; lastTitle: string }>();
+  for (const status of ["completed", "upcoming", "active"]) {
+    const b = await fetch(
+      `https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet,contentDetails&broadcastStatus=${status}&broadcastType=all&maxResults=50`,
+      auth,
+    ).then((r) => r.json());
+    for (const it of b.items ?? []) {
+      const sid: string | undefined = it.contentDetails?.boundStreamId;
+      if (!sid) continue;
+      const when: string = it.snippet?.actualStartTime ?? it.snippet?.scheduledStartTime ?? it.snippet?.publishedAt ?? "";
+      const u = usage.get(sid) ?? { count: 0, last: "", lastTitle: "" };
+      u.count++;
+      if (when > u.last) {
+        u.last = when;
+        u.lastTitle = it.snippet?.title ?? "";
+      }
+      usage.set(sid, u);
+    }
+  }
+  streams.sort((a, b) => (usage.get(b.id)?.count ?? 0) - (usage.get(a.id)?.count ?? 0) || (usage.get(b.id)?.last ?? "").localeCompare(usage.get(a.id)?.last ?? ""));
+  const best = streams.find((s) => usage.has(s.id));
+  const fmt = (iso: string) => (iso ? new Date(iso).toLocaleDateString("pt-BR", { timeZone: "America/Campo_Grande" }) : "");
+  const keyEnd = (s: Stream) => {
+    const k = s.cdn?.ingestionInfo?.streamName ?? "";
+    return k ? `…${k.slice(-4)}` : "";
+  };
 
   return page(`
 <h1>Conectado no canal: ${esc(channel.snippet.title)}</h1>
@@ -60,8 +97,29 @@ export async function GET(request: Request) {
 </table>
 <p style="color:#78716c">O refresh token é uma senha do canal: não mande por WhatsApp/e-mail, só cole na Vercel (ou no .env.local para testar).</p>
 </div>
-<div class="box"><p><b>Chave de transmissão</b> (<code>YOUTUBE_STREAM_ID</code>): escolha a que vocês usam no OBS/StreamYard.</p>
-<table>${streams.map((s) => `<tr><td><code>${esc(s.id)}</code></td><td>${esc(s.snippet.title)}</td><td>${esc(s.status.streamStatus)}</td></tr>`).join("") || "<tr><td>Nenhuma chave encontrada.</td></tr>"}</table>
+<div class="box"><p><b>Chave de transmissão</b> (<code>YOUTUBE_STREAM_ID</code>)</p>
+${
+  best
+    ? `<p style="background:#ecfdf5;border:1px solid #6ee7b7;border-radius:8px;padding:10px 12px">
+        <b>Use esta:</b> <code>${esc(best.id)}</code><br/>
+        Foi usada em ${usage.get(best.id)!.count} live(s) recente(s), a última em ${esc(fmt(usage.get(best.id)!.last))}
+        (“${esc(usage.get(best.id)!.lastTitle)}”). Final da chave no OBS: <code>${esc(keyEnd(best))}</code></p>`
+    : `<p>Nenhuma live recente com chave vinculada. Compare o <b>final da chave</b> abaixo com a chave configurada no OBS/StreamYard.</p>`
+}
+<table>
+<tr><td><b>id (copie este)</b></td><td><b>nome</b></td><td><b>final da chave</b></td><td><b>lives recentes</b></td></tr>
+${
+  streams
+    .map((s) => {
+      const u = usage.get(s.id);
+      const mark = s.id === best?.id ? ' style="background:#ecfdf5"' : "";
+      return `<tr${mark}><td><code>${esc(s.id)}</code></td><td>${esc(s.snippet.title)}</td><td><code>${esc(keyEnd(s))}</code></td><td>${
+        u ? `${u.count} (última ${esc(fmt(u.last))})` : "—"
+      }</td></tr>`;
+    })
+    .join("") || "<tr><td>Nenhuma chave encontrada.</td></tr>"
+}
+</table>
 </div>
 <p><a href="/">Voltar ao painel</a></p>`);
 }
