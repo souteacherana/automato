@@ -1,0 +1,12 @@
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+.env*
+!.env.example
+fotos/*
+!fotos/fotos.json
+fotos-conferir/
+fotos-reprovadas/
+# Lista com os IDs das fotos e pastas do Drive: não publicar.
+selecao-fotos.txt
