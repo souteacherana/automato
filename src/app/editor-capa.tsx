@@ -18,6 +18,9 @@ const CHAVE_RECENTES = "painel-capas-recentes";
 const urlFoto = (nome: string, mini = false) =>
   `/api/fotos/${encodeURIComponent(nome)}${mini ? "?mini" : ""}`;
 
+/** "05/12" (horário de Campo Grande). */
+const dataCurta = (iso: string) => new Date(Date.parse(iso) - 4 * 3600e3).toISOString().slice(5, 10).split("-").reverse().join("/");
+
 /** Fotos das últimas thumbs usadas, da mais recente para a mais antiga (para não repetir). */
 function lerRecentes(): string[] {
   try {
@@ -60,10 +63,22 @@ export function EditorCapa(props: {
   const [aviso, setAviso] = useState("");
   const [salvando, setSalvando] = useState(false);
   const [tentativa, setTentativa] = useState(0);
+  // Fotos já usadas em thumb neste mês (nome -> quando): ganham o X vermelho e saem da sugestão automática.
+  const [usadas, setUsadas] = useState<Record<string, string>>({});
 
-  function gerar(lista: Foto[], v: number, t = titulo) {
+  /** Sugestão automática: prefere fotos que ainda não foram usadas no mês (se todas foram, usa qualquer uma). */
+  function sugerir(t: string, lista: Foto[], v: number, jaUsadas = usadas) {
+    const livres = lista.filter((f) => !jaUsadas[f.arquivo]);
+    const recentes = [
+      ...Object.entries(jaUsadas).sort((a, b) => b[1].localeCompare(a[1])).map(([nome]) => nome),
+      ...lerRecentes(),
+    ];
+    return escolherFoto(t, livres.length ? livres : lista, v, recentes);
+  }
+
+  function gerar(lista: Foto[], v: number, t = titulo, jaUsadas = usadas) {
     const q = quebrarTitulo(t);
-    const foto = escolherFoto(t, lista, v, lerRecentes());
+    const foto = sugerir(t, lista, v, jaUsadas);
     setCapa({ ...q, foto: foto?.arquivo ?? null });
     setTexto(q.linhas.join("\n"));
     setVariacao(v);
@@ -74,6 +89,11 @@ export function EditorCapa(props: {
   // Carrega a biblioteca e já monta a primeira sugestão.
   useEffect(() => {
     let ativo = true;
+    // Sem a lista de usadas (falha no servidor), o editor segue normal, só sem os X.
+    const usadasDoMes = fetch("/api/fotos/usadas")
+      .then((r) => (r.ok ? r.json() : { fotos: {} }))
+      .then((j: { fotos?: Record<string, string> }) => j.fotos ?? {})
+      .catch(() => ({}) as Record<string, string>);
     fetch("/api/fotos")
       .then(async (r) => {
         const j = await r.json();
@@ -81,11 +101,13 @@ export function EditorCapa(props: {
           throw new Error(j.error ?? "Não consegui carregar as fotos.");
         return j as Foto[];
       })
-      .then((lista) => {
+      .then(async (lista) => {
+        const jaUsadas = await usadasDoMes;
         if (!ativo) return;
+        setUsadas(jaUsadas);
         setFotos(lista);
         if (!lista.length) setErroFotos("Nenhuma foto no Blob ainda.");
-        gerar(lista, 0, props.titulo);
+        gerar(lista, 0, props.titulo, jaUsadas);
       })
       .catch((e) => {
         if (!ativo) return;
@@ -213,7 +235,15 @@ export function EditorCapa(props: {
       }
       if (!blob || blob.size > MAX_THUMB)
         throw new Error("Não consegui gerar a imagem abaixo de 2 MB.");
-      if (capa.foto) guardarRecente(capa.foto);
+      if (capa.foto) {
+        guardarRecente(capa.foto);
+        // Marca a foto como usada no mês (o X vermelho). Se falhar, a thumb segue normal.
+        await fetch("/api/fotos/usadas", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ foto: capa.foto }),
+        }).catch(() => {});
+      }
       props.onUsar(new File([blob], "thumb.jpg", { type: "image/jpeg" }));
     } catch (e) {
       setAviso((e as Error).message);
@@ -285,7 +315,7 @@ export function EditorCapa(props: {
                     // Só troca a foto: linhas, vermelho e título editados ficam como estão.
                     if (!fotos) return;
                     setVariacao(variacao + 1);
-                    trocarFoto(escolherFoto(titulo, fotos, variacao + 1, lerRecentes())?.arquivo ?? null);
+                    trocarFoto(sugerir(titulo, fotos, variacao + 1)?.arquivo ?? null);
                   }}
                   disabled={!fotos?.length || salvando}
                   className="rounded-full border border-navy/30 px-5 py-2.5 text-sm font-semibold text-navy transition hover:border-navy disabled:opacity-40"
@@ -296,15 +326,21 @@ export function EditorCapa(props: {
 
               <p className="mt-6 mb-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">
                 Fotos da Ana {fotos ? `(${fotos.length})` : "…"}
+                {Object.keys(usadas).length > 0 && (
+                  <span className="ml-2 font-normal normal-case tracking-normal">
+                    · <span className="font-bold text-brand">✕</span> já usada neste mês ({Object.keys(usadas).length}). Os X somem no dia 1º.
+                  </span>
+                )}
               </p>
               <div className="grid grid-cols-[repeat(auto-fill,minmax(76px,1fr))] gap-2">
                 {fotos?.map((f) => (
                   <button
                     key={f.arquivo}
-                    title={f.arquivo}
+                    title={usadas[f.arquivo] ? `${f.arquivo} · usada em ${dataCurta(usadas[f.arquivo])}` : f.arquivo}
+                    aria-label={usadas[f.arquivo] ? `${f.arquivo} (já usada neste mês)` : f.arquivo}
                     disabled={!capa || salvando}
                     onClick={() => trocarFoto(f.arquivo)}
-                    className={`aspect-square overflow-hidden rounded-md border-2 transition ${
+                    className={`relative aspect-square overflow-hidden rounded-md border-2 transition ${
                       capa?.foto === f.arquivo
                         ? "border-brand"
                         : "border-transparent hover:border-navy/40"
@@ -315,8 +351,13 @@ export function EditorCapa(props: {
                       src={urlFoto(f.arquivo, true)}
                       alt=""
                       loading="lazy"
-                      className="size-full object-cover"
+                      className={`size-full object-cover ${usadas[f.arquivo] ? "opacity-70" : ""}`}
                     />
+                    {usadas[f.arquivo] && (
+                      <svg viewBox="0 0 100 100" aria-hidden className="pointer-events-none absolute inset-0 size-full">
+                        <path d="M18 18 L82 82 M82 18 L18 82" stroke="#c8102e" strokeWidth="11" strokeLinecap="round" />
+                      </svg>
+                    )}
                   </button>
                 ))}
               </div>
