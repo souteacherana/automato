@@ -61,9 +61,7 @@ export function ThumbAvulsa({ fontes, ytReady }: { fontes: FontesCapa; ytReady: 
   const imagem = previa ?? video?.thumb ?? null;
 
   return (
-    <section className="mt-14 border-t border-navy/80 pt-6">
-      <h2 className="font-serif text-2xl font-extrabold text-navy">Thumb de uma live antiga</h2>
-      <p className="mt-1 text-[14px] text-muted">Cole o link de qualquer live do canal para gerar ou trocar a thumb dela.</p>
+    <section className="border-t border-navy/80 pt-6">
 
       <form onSubmit={buscar} className="mt-4 flex flex-wrap gap-3">
         <input
