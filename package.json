@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --conditions=react-server --import tsx --test src/lib/parse.test.mts src/lib/planner.test.mts src/lib/email-live.test.mts src/lib/video-link.test.mts src/lib/mes.test.mts"
+    "test": "node --conditions=react-server --import tsx --test src/lib/parse.test.mts src/lib/planner.test.mts src/lib/email-live.test.mts src/lib/video-link.test.mts src/lib/mes.test.mts src/lib/titulo-video.test.mts"
   },
   "dependencies": {
     "@vercel/blob": "^2.9.0",

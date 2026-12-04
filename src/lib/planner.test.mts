@@ -21,6 +21,7 @@ let S: {
   seq: number;
   loseNextInsert: boolean;
   inserts: number;
+  passadas: Map<string, { title: string; quando: string; custom: boolean; description: string; tags?: string[] }>;
   mc: {
     chamadas: number;
     falharAgendamento: boolean;
@@ -47,6 +48,7 @@ function beforeEachReset() {
     seq: 0,
     loseNextInsert: false,
     inserts: 0,
+    passadas: new Map(),
     mc: { chamadas: 0, falharAgendamento: false, campanhas: [] },
   };
   for (const k of ["MAILCHIMP_API_KEY", "MAILCHIMP_LIST_ID", "MAILCHIMP_SEGMENT_ID"]) delete process.env[k];
@@ -101,6 +103,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (u.hostname === "www.googleapis.com") {
     if (p.endsWith("/channels")) return json({ items: [{ id: S.channel, snippet: { title: "Ana Paula de Araújo" } }] });
     if (p.endsWith("/liveBroadcasts") && m === "GET") {
+      if (q.get("broadcastStatus") === "completed")
+        return json({ items: [...S.passadas].map(([id, v]) => ({ id, snippet: { actualStartTime: v.quando } })) });
       if (q.get("broadcastStatus") === "upcoming")
         return json({ items: [...S.bcasts].map(([id, b]) => ({ id, snippet: { title: b.title, scheduledStartTime: b.start } })) });
       const ids = q.get("id")!.split(",");
@@ -118,6 +122,26 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     }
     if (p.endsWith("/liveBroadcasts/bind")) {
       S.bcasts.get(q.get("id")!)!.stream = q.get("streamId")!;
+      return json({});
+    }
+    if (p.endsWith("/videos") && m === "GET") {
+      const ids = q.get("id")!.split(",");
+      return json({
+        items: ids
+          .filter((i) => S.passadas.has(i))
+          .map((i) => {
+            const v = S.passadas.get(i)!;
+            return {
+              id: i,
+              snippet: { title: v.title, description: v.description, tags: v.tags, categoryId: "27", channelId: S.channel, thumbnails: { medium: { url: `https://i.ytimg.com/vi/${i}/mqdefault.jpg` } } },
+              contentDetails: { hasCustomThumbnail: v.custom },
+            };
+          }),
+      });
+    }
+    if (p.endsWith("/videos") && m === "PUT" && S.passadas.has(JSON.parse(String(init!.body)).id)) {
+      const b = JSON.parse(String(init!.body));
+      Object.assign(S.passadas.get(b.id)!, { title: b.snippet.title, description: b.snippet.description, tags: b.snippet.tags });
       return json({});
     }
     if (p.endsWith("/videos") && m === "PUT") {
@@ -513,4 +537,26 @@ test("refazer o texto falha no meio: o email volta a ficar agendado como estava"
   const r = await scheduleEmailsForCard(id24(1), NOW);
   assert.ok(r.problems.every((x) => /DESAGENDADO/.test(x)), r.problems.join());
   S.mc.falharAgendamento = false;
+});
+
+// ── Lives antigas e título dos vídeos ──
+const yt = await import("./youtube.ts");
+
+test("lives antigas: lista só as que estão sem thumb personalizada, da mais recente para a mais antiga", async () => {
+  S.passadas.set("aaaaaaaaaaa", { title: "Live com thumb", quando: "2026-11-20T15:15:00Z", custom: true, description: "" });
+  S.passadas.set("bbbbbbbbbbb", { title: "Live sem thumb antiga", quando: "2026-11-10T15:15:00Z", custom: false, description: "" });
+  S.passadas.set("ccccccccccc", { title: "Live sem thumb recente", quando: "2026-11-25T15:15:00Z", custom: false, description: "" });
+  const { lives: l, truncado } = await yt.livesSemThumb();
+  assert.deepEqual(l.map((x) => x.id), ["ccccccccccc", "bbbbbbbbbbb"]);
+  assert.equal(l[0].title, "Live sem thumb recente");
+  assert.equal(truncado, false);
+});
+
+test("trocar o título do vídeo mantém a descrição e as tags", async () => {
+  S.passadas.set("ddddddddddd", { title: "rascunho", quando: "", custom: false, description: "Descrição longa do episódio", tags: ["inglês", "escola"] });
+  await yt.atualizarTitulo("ddddddddddd", "AGENDA | 5 formas | Passos de Crescimento 66");
+  const v = S.passadas.get("ddddddddddd")!;
+  assert.equal(v.title, "AGENDA | 5 formas | Passos de Crescimento 66");
+  assert.equal(v.description, "Descrição longa do episódio");
+  assert.deepEqual(v.tags, ["inglês", "escola"]);
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { LIMITE_TITULO, SERIE, lerTituloVideo, montarTitulo, problemasTitulo } from "@/lib/titulo-video";
 import { ALTURA, DESTAQUES, type DestaqueId, FUNDOS, type FundoId, type FonteTexto, LARGURA, desenharThumbVideo } from "@/lib/thumb-video";
 
 export type OpcaoFonte = FonteTexto & { id: string; nome: string };
@@ -36,6 +37,11 @@ export function EditorVideo({ fontes, fonteArroba, ytReady }: { fontes: OpcaoFon
 
   const [link, setLink] = useState("");
   const [video, setVideo] = useState<Video | null>(null);
+  // Título do vídeo: "TEMA | título | Passos de Crescimento N".
+  const [partes, setPartes] = useState({ tema: "", titulo: "", episodio: "" });
+  const [salvandoTitulo, setSalvandoTitulo] = useState(false);
+  const [notaTitulo, setNotaTitulo] = useState("");
+  const [erroTitulo, setErroTitulo] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const [erro, setErro] = useState("");
   const [nota, setNota] = useState("");
@@ -112,6 +118,18 @@ export function EditorVideo({ fontes, fonteArroba, ytReady }: { fontes: OpcaoFon
       const j = await r.json();
       if (!r.ok) throw new Error(j.error ?? "Não achei o vídeo.");
       setVideo(j);
+      setNotaTitulo("");
+      setErroTitulo("");
+      // Título já no padrão: preenche as 3 partes. Senão, sugere o próximo episódio da série.
+      const lido = lerTituloVideo(j.title);
+      if (lido) setPartes(lido);
+      else {
+        setPartes({ tema: "", titulo: "", episodio: "" });
+        fetch("/api/video/titulo")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((x: { proximo?: number | null } | null) => x?.proximo && setPartes((p) => (p.episodio ? p : { ...p, episodio: String(x.proximo) })))
+          .catch(() => {});
+      }
     } catch (e) {
       setErro((e as Error).message);
     } finally {
@@ -146,6 +164,34 @@ export function EditorVideo({ fontes, fonteArroba, ytReady }: { fontes: OpcaoFon
     }
   }
 
+  async function salvarTitulo() {
+    if (!video) return;
+    const idSalvo = video.id;
+    setSalvandoTitulo(true);
+    setErroTitulo("");
+    setNotaTitulo("");
+    try {
+      const r = await fetch("/api/video/titulo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ videoId: video.id, titulo: tituloCompleto }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? "Não consegui trocar o título.");
+      // Se trocaram de vídeo enquanto salvava, não volta para o anterior.
+      setVideo((v) => (v && v.id === idSalvo ? { ...v, title: j.titulo } : v));
+      setNotaTitulo("Título atualizado no YouTube.");
+    } catch (e) {
+      setErroTitulo((e as Error).message);
+    } finally {
+      setSalvandoTitulo(false);
+    }
+  }
+
+  const tituloCompleto = montarTitulo(partes);
+  const problemas = problemasTitulo(tituloCompleto);
+  const tituloPronto = !!partes.tema.trim() && !!partes.titulo.trim() && !!partes.episodio.trim() && !problemas.length;
+
   const campo = "w-full rounded-lg border border-line bg-card px-3 py-2 text-sm text-navy outline-none focus:border-navy";
   const rotulo = "flex flex-col gap-1.5 text-sm font-medium text-navy";
   const pronto = !!expert && linhas.length > 0;
@@ -168,10 +214,10 @@ export function EditorVideo({ fontes, fonteArroba, ytReady }: { fontes: OpcaoFon
               placeholder="https://www.youtube.com/watch?v=… ou link do Studio"
               value={link}
               onChange={(e) => setLink(e.target.value)}
-              disabled={ocupado || !ytReady}
+              disabled={ocupado || salvandoTitulo || !ytReady}
               aria-label="Link do vídeo no YouTube"
             />
-            <button disabled={!link.trim() || ocupado || !ytReady} className="rounded-full bg-navy px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-40">
+            <button disabled={!link.trim() || ocupado || salvandoTitulo || !ytReady} className="rounded-full bg-navy px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-40">
               {ocupado && !video ? "Buscando…" : "Buscar vídeo"}
             </button>
           </form>
@@ -195,6 +241,59 @@ export function EditorVideo({ fontes, fonteArroba, ytReady }: { fontes: OpcaoFon
           )}
           {nota && <p className="mt-3 text-[13px] text-emerald-800">{nota}</p>}
           {erro && <p className="mt-3 text-[13px] text-brand">{erro}</p>}
+
+          {video && (
+            <div className="mt-6 rounded-lg border border-line bg-card p-4">
+              <p className="text-sm font-semibold text-navy">Título do vídeo</p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-[140px_minmax(0,1fr)_110px]">
+                <label className={rotulo}>
+                  Tema
+                  <input
+                    className={`${campo} uppercase`}
+                    placeholder="AGENDA"
+                    value={partes.tema}
+                    onChange={(e) => setPartes((p) => ({ ...p, tema: e.target.value }))}
+                  />
+                </label>
+                <label className={rotulo}>
+                  Título
+                  <input
+                    className={campo}
+                    placeholder="5 formas de gerenciar sua agenda sem perder suas férias"
+                    value={partes.titulo}
+                    onChange={(e) => setPartes((p) => ({ ...p, titulo: e.target.value }))}
+                  />
+                </label>
+                <label className={rotulo}>
+                  Episódio
+                  <input
+                    className={campo}
+                    inputMode="numeric"
+                    placeholder="65"
+                    value={partes.episodio}
+                    onChange={(e) => setPartes((p) => ({ ...p, episodio: e.target.value.replace(/\D/g, "") }))}
+                  />
+                </label>
+              </div>
+              <p className="mt-3 text-[13px] text-muted">
+                Vai ficar: <span className="font-medium text-navy">{tituloCompleto}</span>{" "}
+                <span className={problemas.length ? "font-semibold text-brand" : ""}>
+                  ({[...tituloCompleto].length}/{LIMITE_TITULO})
+                </span>
+              </p>
+              {problemas.length > 0 && <p className="mt-1 text-[13px] text-brand">Título {problemas.join("; ")}.</p>}
+              <button
+                onClick={salvarTitulo}
+                disabled={!tituloPronto || salvandoTitulo || tituloCompleto === video.title}
+                className="mt-3 rounded-full bg-navy px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-40"
+              >
+                {salvandoTitulo ? "Salvando…" : tituloCompleto === video.title ? "Título já está assim" : "Atualizar título no YouTube"}
+              </button>
+              <p className="mt-2 text-[12px] text-muted">Só o título muda: descrição, tags e o resto do vídeo ficam como estão. O final é sempre &quot;{SERIE} N&quot;.</p>
+              {notaTitulo && <p className="mt-2 text-[13px] text-emerald-800">{notaTitulo}</p>}
+              {erroTitulo && <p className="mt-2 text-[13px] text-brand">{erroTitulo}</p>}
+            </div>
+          )}
         </section>
       </div>
 

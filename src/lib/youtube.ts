@@ -73,6 +73,74 @@ export async function videoDoCanal(id: string): Promise<{ id: string; title: str
   return { id: v.id, title: v.snippet.title, thumb: (t.maxres ?? t.standard ?? t.high ?? t.medium)?.url ?? null };
 }
 
+export type LiveSemThumb = { id: string; title: string; quando: string; thumb: string | null };
+
+/**
+ * Lives já transmitidas que ainda estão com a thumb automática do YouTube (sem thumb personalizada).
+ * `hasCustomThumbnail` só aparece para o dono do canal, que é a conta conectada.
+ */
+export async function livesSemThumb(maximo = 1000): Promise<{ lives: LiveSemThumb[]; truncado: boolean }> {
+  const lives: { id: string; quando: string }[] = [];
+  let pageToken = "";
+  do {
+    const r = await yt<{ items?: { id: string; snippet: { actualStartTime?: string; scheduledStartTime?: string } }[]; nextPageToken?: string }>(
+      "GET",
+      "/liveBroadcasts",
+      { part: "id,snippet", broadcastStatus: "completed", broadcastType: "all", maxResults: "50", ...(pageToken ? { pageToken } : {}) },
+    );
+    for (const b of r.items ?? []) lives.push({ id: b.id, quando: b.snippet.actualStartTime ?? b.snippet.scheduledStartTime ?? "" });
+    pageToken = r.nextPageToken ?? "";
+  } while (pageToken && lives.length < maximo);
+  // Passou do teto (mais de ~5 anos de lives): avisa na tela em vez de dizer que acabou.
+  const truncado = !!pageToken;
+
+  const out: LiveSemThumb[] = [];
+  for (let i = 0; i < lives.length; i += 50) {
+    const lote = lives.slice(i, i + 50);
+    const r = await yt<{
+      items?: { id: string; snippet: { title: string; thumbnails?: Record<string, { url: string }> }; contentDetails?: { hasCustomThumbnail?: boolean } }[];
+    }>("GET", "/videos", { part: "snippet,contentDetails", id: lote.map((l) => l.id).join(",") });
+    for (const v of r.items ?? []) {
+      if (v.contentDetails?.hasCustomThumbnail) continue;
+      const t = v.snippet.thumbnails ?? {};
+      out.push({ id: v.id, title: v.snippet.title, quando: lote.find((l) => l.id === v.id)?.quando ?? "", thumb: (t.medium ?? t.high ?? t.default)?.url ?? null });
+    }
+  }
+  return { lives: out.sort((a, b) => b.quando.localeCompare(a.quando)), truncado };
+}
+
+/** Títulos dos últimos vídeos enviados ao canal (para sugerir o próximo episódio da série). */
+export async function titulosRecentes(): Promise<string[]> {
+  const ch = await yt<{ items?: { contentDetails: { relatedPlaylists: { uploads: string } } }[] }>("GET", "/channels", { part: "contentDetails", mine: "true" });
+  const uploads = ch.items?.[0]?.contentDetails.relatedPlaylists.uploads;
+  if (!uploads) return [];
+  const r = await yt<{ items?: { snippet: { title: string } }[] }>("GET", "/playlistItems", { part: "snippet", playlistId: uploads, maxResults: "50" });
+  return (r.items ?? []).map((i) => i.snippet.title);
+}
+
+/**
+ * Troca só o título do vídeo. O videos.update substitui o snippet inteiro, então lê o atual e devolve
+ * descrição, tags, categoria e idioma como estavam (senão a descrição seria apagada).
+ */
+export async function atualizarTitulo(id: string, titulo: string): Promise<void> {
+  const r = await yt<{
+    items?: { snippet: { title: string; description?: string; tags?: string[]; categoryId: string; defaultLanguage?: string; defaultAudioLanguage?: string } }[];
+  }>("GET", "/videos", { part: "snippet", id });
+  const s = r.items?.[0]?.snippet;
+  if (!s) throw new Error("Vídeo não encontrado.");
+  await yt("PUT", "/videos", { part: "snippet" }, {
+    id,
+    snippet: {
+      title: titulo,
+      description: s.description ?? "",
+      categoryId: s.categoryId,
+      ...(s.tags ? { tags: s.tags } : {}),
+      ...(s.defaultLanguage ? { defaultLanguage: s.defaultLanguage } : {}),
+      ...(s.defaultAudioLanguage ? { defaultAudioLanguage: s.defaultAudioLanguage } : {}),
+    },
+  });
+}
+
 /** Trava de segurança: só opera no canal confirmado em YOUTUBE_CHANNEL_ID. */
 export async function assertChannel(): Promise<{ id: string; title: string }> {
   const ch = await myChannel();
