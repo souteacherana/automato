@@ -89,6 +89,10 @@ function Shell({ children, channel }: { children: React.ReactNode; channel?: str
           <h1 className="mt-3 font-serif text-5xl leading-[1.05] font-extrabold tracking-tight text-navy text-balance">Lives da semana</h1>
           <p className="mt-3 text-[15px] text-muted">Importadas do Trello. Segunda a quinta, às 11h15.</p>
         </div>
+        <div className="flex flex-col items-start gap-3 md:items-end">
+          <a href="/videos" className="rounded-full border border-navy/30 px-4 py-2 text-[13px] font-semibold text-navy transition hover:border-navy">
+            Thumb de vídeo →
+          </a>
         {channel && (
           <p className="text-[13px] leading-relaxed text-muted md:text-right">
             Canal
@@ -96,6 +100,7 @@ function Shell({ children, channel }: { children: React.ReactNode; channel?: str
             <span className="font-semibold text-navy">{channel}</span>
           </p>
         )}
+        </div>
       </header>
       {children}
     </main>

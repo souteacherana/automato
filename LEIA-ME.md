@@ -27,6 +27,12 @@ A expert só cola o texto no card, como já faz. Você:
    antes de criar, ela vai junto; numa live já agendada, troca no YouTube na hora.
    Se preferir uma imagem pronta, clique no próprio quadro da thumb e escolha o arquivo.
 
+**Thumb de vídeo (sexta e domingo):** no topo do painel, **Thumb de vídeo →** abre a tela de montar a thumb dos vídeos:
+escolha o fundo (azul, vermelho, amarelo, verde ou roxo), insira o PNG recortado da expert, digite o texto (uma linha por linha),
+escolha a linha e a cor do destaque, ajuste a posição da expert e, em **Enviar para o vídeo**, cole o link do vídeo
+(pode estar privado ou agendado) para mandar a thumb direto ao YouTube. Os fundos ficam em `public/fundos/`
+(gerados a partir de `YOUTUBE\Thumbs`, reduzidos para 1920×1080).
+
 Live marcada **Precisa de ajuste** tem algo fora do padrão no card (ex.: sem a linha 📌): o painel diz o quê;
 arrume no Trello e clique **Atualizar do Trello**.
 
