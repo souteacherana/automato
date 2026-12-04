@@ -16,7 +16,9 @@ let S: {
   channel: string;
   cards: Card[];
   comments: { id: string; card: string; text: string; date: string }[];
-  bcasts: Map<string, { title: string; start: string; stream?: string; thumb?: boolean; category?: string }>;
+  bcasts: Map<string, { title: string; start: string; stream?: string; thumb?: boolean; category?: string; latency?: string; dvr?: boolean }>;
+  playlists: Map<string, { title: string; videos: string[] }>;
+  recusarDvrUltra: boolean;
   clock: number;
   seq: number;
   loseNextInsert: boolean;
@@ -49,6 +51,11 @@ function beforeEachReset() {
     loseNextInsert: false,
     inserts: 0,
     passadas: new Map(),
+    playlists: new Map([
+      ["PL_CLUBE", { title: "Clube do Meio Dia", videos: [] }],
+      ["PL_PASSOS", { title: "Passos de Crescimento", videos: [] }],
+    ]),
+    recusarDvrUltra: false,
     mc: { chamadas: 0, falharAgendamento: false, campanhas: [] },
   };
   for (const k of ["MAILCHIMP_API_KEY", "MAILCHIMP_LIST_ID", "MAILCHIMP_SEGMENT_ID"]) delete process.env[k];
@@ -110,10 +117,27 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       const ids = q.get("id")!.split(",");
       return json({ items: ids.filter((i) => S.bcasts.has(i)).map((i) => ({ id: i, contentDetails: { boundStreamId: S.bcasts.get(i)!.stream } })) });
     }
+    if (p.endsWith("/playlists") && m === "GET") return json({ items: [...S.playlists].map(([id, pl]) => ({ id, snippet: { title: pl.title } })) });
+    if (p.includes("/playlistItems") && !S.playlists.has(q.get("playlistId") ?? JSON.parse(String(init?.body ?? "{}")).snippet?.playlistId))
+      return json({ error: { message: "Playlist not found" } }, 404);
+    if (p.endsWith("/playlistItems") && m === "GET" && q.get("videoId")) {
+      const pl = S.playlists.get(q.get("playlistId")!);
+      return json({ items: pl?.videos.includes(q.get("videoId")!) ? [{ id: "x" }] : [] });
+    }
+    if (p.endsWith("/playlistItems") && m === "POST") {
+      const b = JSON.parse(String(init!.body));
+      S.playlists.get(b.snippet.playlistId)!.videos.push(b.snippet.resourceId.videoId);
+      return json({});
+    }
+    if (p.endsWith("/liveBroadcasts") && m === "POST" && S.recusarDvrUltra) {
+      const b = JSON.parse(String(init!.body));
+      if (b.contentDetails.latencyPreference === "ultraLow" && b.contentDetails.enableDvr)
+        return json({ error: { message: "Invalid latency preference: DVR is not supported with ultraLow latency" } }, 400);
+    }
     if (p.endsWith("/liveBroadcasts") && m === "POST") {
       const b = JSON.parse(String(init!.body));
       const vid = `vid${String(++S.inserts).padStart(8, "0")}`;
-      S.bcasts.set(vid, { title: b.snippet.title, start: b.snippet.scheduledStartTime });
+      S.bcasts.set(vid, { title: b.snippet.title, start: b.snippet.scheduledStartTime, latency: b.contentDetails.latencyPreference, dvr: b.contentDetails.enableDvr });
       if (S.loseNextInsert) {
         S.loseNextInsert = false;
         throw new TypeError("fetch failed (resposta perdida)");
@@ -559,4 +583,37 @@ test("trocar o título do vídeo mantém a descrição e as tags", async () => {
   assert.equal(v.title, "AGENDA | 5 formas | Passos de Crescimento 66");
   assert.equal(v.description, "Descrição longa do episódio");
   assert.deepEqual(v.tags, ["inglês", "escola"]);
+});
+
+// ── Latência e playlists ──
+
+test("live criada com latência ultrabaixa e na playlist Clube do Meio Dia (sem duplicar)", async () => {
+  const r = await scheduleCard({ cardId: id24(1) }, NOW);
+  assert.deepEqual(r.problems, []);
+  assert.equal(S.bcasts.get(r.videoId)!.latency, "ultraLow");
+  assert.equal(S.bcasts.get(r.videoId)!.dvr, true);
+  assert.deepEqual(S.playlists.get("PL_CLUBE")!.videos, [r.videoId]);
+  await yt.colocarNaPlaylist("clube do meio dia", r.videoId); // de novo, e sem acento/maiúscula
+  assert.deepEqual(S.playlists.get("PL_CLUBE")!.videos, [r.videoId]);
+});
+
+test("YouTube recusa DVR com latência ultrabaixa: cria sem DVR e avisa", async () => {
+  S.recusarDvrUltra = true;
+  const r = await scheduleCard({ cardId: id24(1) }, NOW);
+  assert.equal(S.inserts, 1, "só a tentativa aceita criou live");
+  assert.equal(S.bcasts.get(r.videoId)!.latency, "ultraLow");
+  assert.equal(S.bcasts.get(r.videoId)!.dvr, false);
+  assert.ok(r.problems.some((x) => x.includes("sem DVR")), r.problems.join());
+});
+
+test("playlist que não existe no canal vira aviso, não erro", async () => {
+  S.playlists.delete("PL_CLUBE");
+  const r = await scheduleCard({ cardId: id24(1) }, NOW);
+  assert.ok(S.bcasts.has(r.videoId));
+  assert.ok(r.problems.some((x) => x.includes('playlist "Clube do Meio Dia" não encontrada')), r.problems.join());
+});
+
+test("vídeo vai para a playlist Passos de Crescimento", async () => {
+  assert.equal(await yt.colocarNaPlaylist(yt.PLAYLIST_VIDEOS, "eeeeeeeeeee"), null);
+  assert.deepEqual(S.playlists.get("PL_PASSOS")!.videos, ["eeeeeeeeeee"]);
 });

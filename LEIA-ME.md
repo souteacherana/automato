@@ -78,7 +78,11 @@ arrume no Trello e clique **Atualizar do Trello**.
    A tela seguinte mostra `YOUTUBE_CHANNEL_ID`, `YOUTUBE_REFRESH_TOKEN` e as chaves de transmissão:
    cadastre `YOUTUBE_CHANNEL_ID`, `YOUTUBE_REFRESH_TOKEN` e `YOUTUBE_STREAM_ID` na Vercel e faça **Redeploy**.
 
-Opcionais: `YOUTUBE_PLAYLIST_ID`, `YOUTUBE_PRIVACY` (`public`/`unlisted`/`private`, padrão `public`),
+As lives são criadas com **latência ultrabaixa** (se o YouTube recusar com DVR, a live é criada sem DVR e o painel avisa)
+e entram na playlist **Clube do Meio Dia**; ao trocar o título na aba Vídeos, o vídeo entra na playlist
+**Passos de Crescimento**. As playlists são achadas pelo nome no canal.
+
+Opcionais: `YOUTUBE_PLAYLIST_ID` (força outra playlist para as lives, no lugar de "Clube do Meio Dia"), `YOUTUBE_PRIVACY` (`public`/`unlisted`/`private`, padrão `public`),
 `TRELLO_MARK_COMPLETE` (`false` para não marcar o card como concluído), `TRELLO_LISTS` (nomes das listas).
 
 ### 4. Fotos da Ana (Vercel Blob, para as thumbs)

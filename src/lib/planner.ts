@@ -230,10 +230,14 @@ export async function scheduleCard(input: ScheduleInput, now = new Date()): Prom
     // 3) Cria. Se a resposta se perder, confere se a live foi criada mesmo assim.
     if (!videoId) {
       try {
-        videoId = await yt.createBroadcast({ title, description, startIso });
+        const criada = await yt.createBroadcast({ title, description, startIso });
+        videoId = criada.id;
+        problems.push(...criada.avisos);
       } catch (e) {
         videoId = (await yt.upcoming().catch(() => [])).find((u) => sameLive(u, title, startIso))?.id ?? null;
         if (!videoId) throw e;
+        // A live foi criada, mas a resposta se perdeu: não dá para saber com que latência ela ficou.
+        problems.push("a resposta do YouTube se perdeu ao criar; confira no Studio se a latência ficou ultrabaixa");
       }
     }
 

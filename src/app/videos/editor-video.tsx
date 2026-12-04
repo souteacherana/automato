@@ -180,7 +180,7 @@ export function EditorVideo({ fontes, fonteArroba, ytReady }: { fontes: OpcaoFon
       if (!r.ok) throw new Error(j.error ?? "Não consegui trocar o título.");
       // Se trocaram de vídeo enquanto salvava, não volta para o anterior.
       setVideo((v) => (v && v.id === idSalvo ? { ...v, title: j.titulo } : v));
-      setNotaTitulo("Título atualizado no YouTube.");
+      setNotaTitulo(j.aviso ? `Título atualizado. Atenção: ${j.aviso}.` : "Título atualizado e vídeo na playlist Passos de Crescimento.");
     } catch (e) {
       setErroTitulo((e as Error).message);
     } finally {
@@ -289,7 +289,7 @@ export function EditorVideo({ fontes, fonteArroba, ytReady }: { fontes: OpcaoFon
               >
                 {salvandoTitulo ? "Salvando…" : tituloCompleto === video.title ? "Título já está assim" : "Atualizar título no YouTube"}
               </button>
-              <p className="mt-2 text-[12px] text-muted">Só o título muda: descrição, tags e o resto do vídeo ficam como estão. O final é sempre &quot;{SERIE} N&quot;.</p>
+              <p className="mt-2 text-[12px] text-muted">Só o título muda (descrição e tags ficam como estão) e o vídeo entra na playlist {SERIE}. O final é sempre &quot;{SERIE} N&quot;.</p>
               {notaTitulo && <p className="mt-2 text-[13px] text-emerald-800">{notaTitulo}</p>}
               {erroTitulo && <p className="mt-2 text-[13px] text-brand">{erroTitulo}</p>}
             </div>

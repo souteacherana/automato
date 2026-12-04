@@ -1,5 +1,5 @@
 import { problemasTitulo, proximoEpisodio } from "@/lib/titulo-video";
-import { assertChannel, atualizarTitulo, titulosRecentes, videoDoCanal } from "@/lib/youtube";
+import { PLAYLIST_VIDEOS, assertChannel, atualizarTitulo, colocarNaPlaylist, titulosRecentes, videoDoCanal } from "@/lib/youtube";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +13,8 @@ export async function GET() {
   }
 }
 
-// Troca o título de um vídeo do canal (descrição, tags e categoria ficam como estão).
+// Troca o título de um vídeo do canal (descrição, tags e categoria ficam como estão) e põe o vídeo na playlist
+// "Passos de Crescimento", se ainda não estiver nela.
 export async function POST(request: Request) {
   const b = await request.json().catch(() => null);
   const videoId = typeof b?.videoId === "string" ? b.videoId : "";
@@ -26,7 +27,8 @@ export async function POST(request: Request) {
     await assertChannel();
     await videoDoCanal(videoId); // só vídeos do canal da Ana
     await atualizarTitulo(videoId, titulo);
-    return Response.json({ ok: true, titulo });
+    const aviso = await colocarNaPlaylist(PLAYLIST_VIDEOS, videoId);
+    return Response.json({ ok: true, titulo, aviso });
   } catch (e) {
     return Response.json({ error: (e as Error).message }, { status: 400 });
   }

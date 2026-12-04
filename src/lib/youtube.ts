@@ -197,21 +197,88 @@ export async function ensureBound(id: string): Promise<string | null> {
   }
 }
 
-export async function createBroadcast(p: { title: string; description: string; startIso: string }): Promise<string> {
+/**
+ * Cria a live com latência ULTRA BAIXA. Se o YouTube recusar a combinação (ex.: ultrabaixa com DVR), tenta de novo
+ * sem o DVR; se ainda assim recusar a latência, cria com a latência normal. Nada é criado numa tentativa recusada.
+ */
+export async function createBroadcast(p: { title: string; description: string; startIso: string }): Promise<{ id: string; avisos: string[] }> {
   const e = env();
-  const b = await yt<{ id: string }>("POST", "/liveBroadcasts", { part: "snippet,status,contentDetails" }, {
-    snippet: { title: p.title, description: p.description, scheduledStartTime: p.startIso },
-    status: { privacyStatus: e.YOUTUBE_PRIVACY, selfDeclaredMadeForKids: false },
-    contentDetails: {
-      enableAutoStart: false,
-      enableAutoStop: true,
-      enableDvr: true,
-      recordFromStart: true,
-      latencyPreference: "normal",
-      monitorStream: { enableMonitorStream: false },
-    },
-  });
-  return b.id;
+  const criar = (latencyPreference: string, enableDvr: boolean) =>
+    yt<{ id: string }>("POST", "/liveBroadcasts", { part: "snippet,status,contentDetails" }, {
+      snippet: { title: p.title, description: p.description, scheduledStartTime: p.startIso },
+      status: { privacyStatus: e.YOUTUBE_PRIVACY, selfDeclaredMadeForKids: false },
+      contentDetails: {
+        enableAutoStart: false,
+        enableAutoStop: true,
+        enableDvr,
+        recordFromStart: true,
+        latencyPreference,
+        monitorStream: { enableMonitorStream: false },
+      },
+    });
+  const recusaDeLatencia = (err: unknown) => /latenc|dvr/i.test((err as Error).message);
+  try {
+    return { id: (await criar("ultraLow", true)).id, avisos: [] };
+  } catch (err) {
+    if (!recusaDeLatencia(err)) throw err;
+  }
+  try {
+    return { id: (await criar("ultraLow", false)).id, avisos: ["latência ultrabaixa: o YouTube não aceita DVR junto, a live foi criada sem DVR"] };
+  } catch (err) {
+    if (!recusaDeLatencia(err)) throw err;
+    return { id: (await criar("normal", true)).id, avisos: [`latência ultrabaixa recusada pelo YouTube (${(err as Error).message}); criada com latência normal`] };
+  }
+}
+
+const PLAYLIST_LIVES = "Clube do Meio Dia";
+export const PLAYLIST_VIDEOS = "Passos de Crescimento";
+const normaliza = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
+const playlistsCache = new Map<string, string>();
+
+/** Id da playlist do canal com este nome (sem diferenciar maiúsculas e acentos), ou null. */
+export async function playlistPorNome(nome: string): Promise<string | null> {
+  const chave = normaliza(nome);
+  if (playlistsCache.has(chave)) return playlistsCache.get(chave)!;
+  let pageToken = "";
+  do {
+    const r = await yt<{ items?: { id: string; snippet: { title: string } }[]; nextPageToken?: string }>("GET", "/playlists", {
+      part: "snippet",
+      mine: "true",
+      maxResults: "50",
+      ...(pageToken ? { pageToken } : {}),
+    });
+    for (const pl of r.items ?? []) playlistsCache.set(normaliza(pl.snippet.title), pl.id);
+    pageToken = r.nextPageToken ?? "";
+  } while (pageToken && !playlistsCache.has(chave));
+  return playlistsCache.get(chave) ?? null;
+}
+
+/** Põe o vídeo na playlist, se ainda não estiver nela. */
+export async function adicionarNaPlaylist(playlistId: string, videoId: string): Promise<"adicionado" | "ja-estava"> {
+  const r = await yt<{ items?: unknown[] }>("GET", "/playlistItems", { part: "id", playlistId, videoId, maxResults: "1" });
+  if (r.items?.length) return "ja-estava";
+  await yt("POST", "/playlistItems", { part: "snippet" }, { snippet: { playlistId, resourceId: { kind: "youtube#video", videoId } } });
+  return "adicionado";
+}
+
+/** Põe o vídeo na playlist com este nome do canal; devolve um aviso se não der. */
+export async function colocarNaPlaylist(nome: string, videoId: string, idFixo?: string): Promise<string | null> {
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    try {
+      const id = idFixo || (await playlistPorNome(nome));
+      if (!id) return `playlist "${nome}" não encontrada no canal`;
+      await adicionarNaPlaylist(id, videoId);
+      return null;
+    } catch (err) {
+      // A playlist guardada pode ter sido apagada ou renomeada: procura de novo pelo nome (uma vez).
+      if (tentativa === 0 && !idFixo) {
+        playlistsCache.clear();
+        continue;
+      }
+      return `playlist "${nome}": ${(err as Error).message}`;
+    }
+  }
+  return null;
 }
 
 /** Passos depois de criar. Falha em um não derruba os outros: vira aviso. */
@@ -233,15 +300,9 @@ export async function finishBroadcast(id: string, p: { title: string; descriptio
   } catch (err) {
     problems.push(`categoria: ${(err as Error).message}`);
   }
-  if (e.YOUTUBE_PLAYLIST_ID) {
-    try {
-      await yt("POST", "/playlistItems", { part: "snippet" }, {
-        snippet: { playlistId: e.YOUTUBE_PLAYLIST_ID, resourceId: { kind: "youtube#video", videoId: id } },
-      });
-    } catch (err) {
-      problems.push(`playlist: ${(err as Error).message}`);
-    }
-  }
+  // Toda live entra na playlist "Clube do Meio Dia" (ou na de YOUTUBE_PLAYLIST_ID, se estiver configurada).
+  const pl = await colocarNaPlaylist(PLAYLIST_LIVES, id, e.YOUTUBE_PLAYLIST_ID);
+  if (pl) problems.push(pl);
   return problems;
 }
 
